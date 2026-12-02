@@ -65,7 +65,7 @@ function validStoredState(state) {
       if (!Array.isArray(ai.usage) || ai.usage.length > 2 || !ai.usage.every(entry => object(entry) && number(entry.promptTokens, 0, 1_000_000_000) && number(entry.completionTokens, 0, 1_000_000_000) && number(entry.totalTokens, 0, 2_000_000_000))) return false;
       if (!Array.isArray(ai.requestIds) || ai.requestIds.length > 2 || !ai.requestIds.every(value => string(value, 100))) return false;
       if (ai.query !== undefined && !string(ai.query, 80)) return false;
-      if (ai.querySource !== undefined && !['model', 'fallback:title'].includes(ai.querySource)) return false;
+      if (ai.querySource !== undefined && !['model', 'fallback:title', 'bound:direct'].includes(ai.querySource)) return false;
       if (ai.citations !== undefined) {
         if (!Array.isArray(ai.citations) || ai.citations.length > 20 || !ai.citations.every(c => object(c) && number(c.ref, 1, 100) && string(c.sourceTitle, 200) && string(c.quote, 300))) return false;
       }

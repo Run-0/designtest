@@ -447,6 +447,54 @@ test('HTTP：422 needs_materials 返回受控停止状态且不含已移除的�
   assert.equal(res.json.interviewQuestions, undefined);
 });
 
+test('HTTP 启动兼容：bound:direct 单步直出 AI 草稿落盘后重启服务可正常加载', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-bound-direct-reload-'));
+  const dataFile = join(dir, 'workspace.json');
+  const validBody = '这是验证 bound:direct 重启兼容的合成草稿。'.repeat(6);
+  let sourceId = '';
+  const aiClient = {
+    status: () => ({
+      configured: true, provider: 'DeepSeek', model: 'deepseek-flash', lastVerifiedAt: '2026-12-02T00:00:00.000Z',
+      budget: { limitCny: 6, reservedCny: 0, remainingCny: 6, attempts: 0 },
+      availability: { code: 'ready', canGenerateDraft: true, message: 'ready', checkedAt: '2026-12-02T00:00:00.000Z', priceCheckedUntil: '2026-12-16T00:00:00.000Z', remoteChecked: false },
+    }),
+    chat: async () => ({
+      message: {
+        role: 'assistant',
+        content: JSON.stringify({
+          status: 'draft', reason: '', missing: [],
+          title: '绑定直出兼容草稿', body: validBody,
+          usedSourceIds: [sourceId], cautions: [],
+        }),
+      },
+      usage: { promptTokens: 40, completionTokens: 60, totalTokens: 100 },
+      model: 'deepseek-flash', provider: 'DeepSeek', requestId: 'bound-1',
+    }),
+  };
+  const firstServer = createApp({ dataFile, aiClient });
+  t.after(async () => { await closeServer(firstServer); await rm(dir, { recursive: true, force: true }); });
+  await new Promise(resolve => firstServer.listen(0, '127.0.0.1', resolve));
+
+  const srcRes = await write(firstServer, 'POST', '/api/sources', { title: '绑定直出测试资料', content: '参考内容足够写出完整正文。' });
+  sourceId = srcRes.json.sources.at(-1).id;
+  const planRes = await write(firstServer, 'POST', '/api/plan', {
+    items: [{ title: '绑定直出测试选题', angle: '测试角度', reason: '测试理由', estimatedMinutes: 40, sourceIds: [sourceId] }],
+  });
+  const itemId = planRes.json.items[0].id;
+  const draftRes = await write(firstServer, 'POST', `/api/items/${itemId}/ai-draft`, {});
+  assert.equal(draftRes.status, 200);
+  const item = draftRes.json.items.find(i => i.id === itemId);
+  assert.equal(item.ai.querySource, 'bound:direct');
+  await closeServer(firstServer);
+
+  const reloaded = createApp({ dataFile, aiClient });
+  t.after(async () => { await closeServer(reloaded); });
+  await new Promise(resolve => reloaded.listen(0, '127.0.0.1', resolve));
+  const stateRes = await request(reloaded, '/api/state');
+  assert.equal(stateRes.status, 200);
+  assert.equal(stateRes.json.items.find(i => i.id === itemId).ai.querySource, 'bound:direct');
+});
+
 test('HTTP：GET /api/connection/balance 透传实时余额探针并安全降级异常', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'solo-balance-'));
   const dataFile = join(dir, 'workspace.json');
