@@ -343,6 +343,7 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
         return json(res, error.status, {
           error: error.message,
           ...(typeof error.code === 'string' ? { code: error.code } : {}),
+          ...(error.gap && typeof error.gap === 'object' ? { gap: error.gap } : {}),
         });
       }
       console.error('本地服务错误：', error.message);

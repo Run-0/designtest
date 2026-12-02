@@ -433,10 +433,99 @@ test('generateAiPlan：资料超过 5 份时优先覆盖未使用资料并控制
 
   await generateAiPlan(f.ai, f.state, { remainingMinutes: 120 });
   const req = JSON.parse(f.chats[0].messages[1].content);
-  assert.equal(req.availableMaterials.length, 15);
-  assert.ok(req.availableMaterials.slice(0, 13).every(m => m.id !== 'src-1' && m.id !== 'src-2'), '未使用过的资料应优先排在前面');
-  assert.match(req.output, /严禁凭空编造或错用与资料不一致的编号/);
+  assert.ok(req.availableMaterials.length >= 13, '13 份未用资料应优先完整进入视野');
+  assert.ok(req.availableMaterials.every(m => m.id !== 'src-1' && m.id !== 'src-2'), '未使用过的资料应优先排在前面');
+  assert.match(req.output, /严禁凭空编造/);
   assert.ok(Buffer.byteLength(JSON.stringify(f.chats[0].messages), 'utf8') < 11000, '总消息体积必须安全低于 12000 字节上限');
+});
+
+test('generateAiPlan：17 份资料带焦点时全题送入不再截成 55 字，且 0 命中免调模型直接引导缺口', async t => {
+  const f = await fixture(t);
+  const mathSources = Array.from({ length: 15 }, (_, idx) => ({
+    id: `math-${idx + 1}`,
+    title: `考研积分 #${idx + 1}`,
+    content: `题目：计算第 ${idx + 1} 题定积分。\n简单思路：普通换元或分部求解。`,
+    kind: 'user',
+  }));
+  const gd20 = {
+    id: 'gd-20',
+    title: '广东专升本难度积分20题',
+    content: '广东专升本难度积分题20道\n1. 求 ∫(3x^2)dx\n6. 求 ∫x/(1+x^2) dx 答案：(1/2)ln(1+x^2)+C\n20. 求 ∬_D (x^2+y^2)dxdy 答案：π/2',
+    kind: 'user',
+  };
+  f.state.sources = [...mathSources, gd20];
+
+  // 1) 指定「只出专升本相关的题目」：应完整喂入 gd-20 全文（含第6与第20题），且空 sourceIds 时回退绑定 gd-20 而非 math-1
+  f.replies = [JSON.stringify({
+    status: 'plan',
+    reason: '按专升本资料规划',
+    candidates: [{ title: '专升本第6题凑微分', angle: '选第6题 ∫x/(1+x^2) dx', reason: '高频分式', estimatedMinutes: 35, sourceIds: [] }],
+  })];
+  const res = await generateAiPlan(f.ai, f.state, { remainingMinutes: 120, count: 1, focus: '只出专升本相关的题目' });
+  const req = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(req.availableMaterials.length, 1);
+  assert.equal(req.availableMaterials[0].id, 'gd-20');
+  assert.match(req.availableMaterials[0].excerpt, /20\. 求 ∬_D/, '规划阶段不得截成 55 字，必须看全所有题');
+  assert.deepEqual(res.candidates[0].sourceIds, ['gd-20'], '回退应优先落在匹配资料 gd-20 上而非无关的第 1 份资料');
+
+  // 2) 指定「线性代数相关的题目」：虽然库里全带「题目」二字，但过滤泛词后实为 0 命中，必须 ¥0.00 免调模型并返回结构化缺口
+  const chatCallsBefore = f.chats.length;
+  await assert.rejects(
+    generateAiPlan(f.ai, f.state, { remainingMinutes: 120, count: 1, focus: '只出线性代数相关的题目' }),
+    error => {
+      assert.equal(error.code, 'needs_materials');
+      assert.equal(error.gap?.gapType, 'no_local_match');
+      assert.equal(error.gap?.searchedCount, 16);
+      assert.equal(error.gap?.matchedCount, 0);
+      assert.ok(Array.isArray(error.gap?.existingThemes) && error.gap.existingThemes.length > 0);
+      return true;
+    },
+  );
+  assert.equal(f.chats.length, chatCallsBefore, '0 命中时绝对不得发起付费模型调用');
+});
+
+test('generateAiDraft：已绑定有效 sourceIds 走自适应单步直出（仅花费 ¥0.05）且保底完整带上对应资料', async t => {
+  const f = await fixture(t);
+  f.state.sources = [
+    { id: 'unrelated-1', title: '考研积分 #01', content: '无关内容', kind: 'user' },
+    { id: 'gd-20', title: '广东专升本难度积分20题', content: '广东专升本难度积分题20道（附答案，无解题过程）\n1. 求 ∫3x^2dx\n6. 求 ∫x/(1+x^2) dx\n答案：(1/2)ln(1+x^2)+C', kind: 'user' },
+  ];
+  f.item = {
+    id: 'bound-item',
+    title: '专升本第6题｜分式凑微分',
+    angle: '围绕第6题 ∫x/(1+x^2) dx 讲清凑微分思路',
+    status: 'idea',
+    body: '',
+    sourceIds: ['gd-20'],
+  };
+  f.replies = [JSON.stringify({
+    ...draft(),
+    title: '专升本第6题｜分式凑微分',
+    usedSourceIds: ['gd-20'],
+    citations: [{ ref: 1, chunkId: 'gd-20#c0', sourceTitle: '广东专升本难度积分20题', quote: '求 ∫x/(1+x^2) dx' }],
+  })];
+
+  const output = await unchanged(f, () => generateAiDraft(f.ai, f.state, f.item));
+  assert.equal(f.chats.length, 1, '已绑定资料时跳过猜词步骤，只需 1 次模型请求');
+  assert.equal(f.ai.status().budget.reservedCny, 0.05);
+  assert.equal(output.ai.querySource, 'bound:direct');
+  assert.equal(output.ai.usage.length, 1);
+  assert.deepEqual(output.sourceIds, ['gd-20']);
+  const payload = JSON.parse(f.chats[0].messages[1].content);
+  assert.ok(payload.retrieved.some(r => r.id === 'gd-20' && r.excerpt.includes('(1/2)ln(1+x^2)+C')), '必须直读绑定资料完整内容');
+  assert.match(payload.output, /受控加工与推理边界/);
+
+  // 预算边界验证：剩 ¥0.10 时，已绑定单步起草仅花掉 ¥0.05；剩 ¥0.05 时仍受整轮 ¥0.10 保守保护拦截
+  const tightFix = await fixture(t);
+  tightFix.state.sources = f.state.sources;
+  tightFix.item = f.item;
+  for (let i = 0; i < 18; i += 1) await tightFix.ai.chat([{ role: 'user', content: '测试预算到剩1角' }]);
+  assert.equal(tightFix.ai.status().budget.remainingCny, 0.1);
+  tightFix.replies = Array(20).fill(JSON.stringify({ ...draft(), usedSourceIds: ['gd-20'] }));
+  const tightOk = await generateAiDraft(tightFix.ai, tightFix.state, tightFix.item);
+  assert.equal(tightOk.sourceIds[0], 'gd-20');
+  assert.equal(tightFix.ai.status().budget.remainingCny, 0.05, '单步直出只消耗 ¥0.05');
+  await assert.rejects(generateAiDraft(tightFix.ai, tightFix.state, tightFix.item), /保守预留/);
 });
 
 test('结构感知 + 父子块回捞：大文档分段注入上级标题且连带相邻答案不被截丢', () => {

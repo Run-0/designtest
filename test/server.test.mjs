@@ -559,13 +559,15 @@ test('HTTP：POST /api/plan/ai-suggest 接收并校验 count 与 focus 参数并
   const dir = await mkdtemp(join(tmpdir(), 'solo-ai-plan-opts-'));
   const dataFile = join(dir, 'workspace.json');
   let capturedBody = null;
+  let chatCalls = 0;
   const aiClient = {
     status: () => ({
       configured: true, provider: 'DeepSeek', model: 'deepseek-flash', lastVerifiedAt: '2026-12-02T00:00:00.000Z',
-      budget: { limitCny: 6, reservedCny: 0, remainingCny: 6, attempts: 0 },
+      budget: { limitCny: 6, reservedCny: 0, remainingCny: 6, attempts: chatCalls },
       availability: { code: 'ready', canGenerateDraft: true, message: 'ready', checkedAt: '2026-12-02T00:00:00.000Z', priceCheckedUntil: '2026-12-16T00:00:00.000Z', remoteChecked: false },
     }),
     chat: async messages => {
+      chatCalls += 1;
       capturedBody = JSON.parse(messages[1].content);
       return {
         message: {
@@ -588,9 +590,17 @@ test('HTTP：POST /api/plan/ai-suggest 接收并校验 count 与 focus 参数并
   const badCount = await write(server, 'POST', '/api/plan/ai-suggest', { count: 9 });
   assert.equal(badCount.status, 400);
 
-  const okRes = await write(server, 'POST', '/api/plan/ai-suggest', { count: 1, focus: '侧重实用对比' });
+  const okRes = await write(server, 'POST', '/api/plan/ai-suggest', { count: 1, focus: '待办分类，侧重实用步骤' });
   assert.equal(okRes.status, 200);
   assert.equal(okRes.json.candidates.length, 1);
   assert.equal(capturedBody.requestedCount, 1);
-  assert.equal(capturedBody.userRequirement, '侧重实用对比');
+  assert.equal(capturedBody.userRequirement, '待办分类，侧重实用步骤');
+  assert.equal(chatCalls, 1);
+
+  const missRes = await write(server, 'POST', '/api/plan/ai-suggest', { count: 1, focus: '线性代数矩阵求逆' });
+  assert.equal(missRes.status, 422);
+  assert.equal(missRes.json.code, 'needs_materials');
+  assert.equal(missRes.json.gap.gapType, 'no_local_match');
+  assert.equal(missRes.json.gap.matchedCount, 0);
+  assert.equal(chatCalls, 1, '本地 0 命中时不得调用模型');
 });

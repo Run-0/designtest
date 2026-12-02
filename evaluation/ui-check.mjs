@@ -157,10 +157,27 @@ const PAGE_SCRIPT = String.raw`async () => {
     if ($('#template-plan-btn')) throw new Error('界面不应再存在模板选题假数据按钮');
     if (!$('#ai-plan-focus') || !$('#plan-count')) throw new Error('选题方向陈述框或数量下拉缺失');
 
-    // 验证 AI 生成选题建议后，“确认采纳”无需反复取消再勾选即可直接点击
+    // 验证 AI 生成选题建议后，“确认采纳”无需反复取消再勾选即可直接点击；且缺口返回可弹出引导卡片一键跳转补料
     const realFetch = window.fetch.bind(window);
+    let mockMode = 'plan';
     window.fetch = async (url, opts) => {
       if (String(url).endsWith('/api/plan/ai-suggest')) {
+        if (mockMode === 'gap') {
+          return new Response(JSON.stringify({
+            error: '已在知识库检索全部 3 份资料，未找到与「线性代数」直接匹配的依据。',
+            code: 'needs_materials',
+            gap: {
+              gapType: 'no_local_match',
+              focus: '线性代数',
+              searchedCount: 3,
+              matchedCount: 0,
+              reason: '知识库中暂未收录与「线性代数」直接相关的内容。',
+              missing: ['与「线性代数」相关的核心资料或素材'],
+              closestSources: [],
+              existingThemes: ['浏览器回归测试资料'],
+            },
+          }), { status: 422, headers: { 'Content-Type': 'application/json' } });
+        }
         return new Response(JSON.stringify({
           candidates: [{ title: 'AI 建议直接采纳回归选题', angle: '直击重点', reason: '回归校验', estimatedMinutes: 40, sourceIds: [] }],
           totalMinutes: 40, remainingMinutes: 140, reason: '模拟建议', budget: { remainingCny: 1 },
@@ -174,6 +191,19 @@ const PAGE_SCRIPT = String.raw`async () => {
       await waitFor(() => !$('#ai-plan-panel').hidden, 'AI 选题候选面板未展开');
       if ($('#ai-plan-confirm').disabled) throw new Error('生成选题建议后默认全选，“确认采纳”不应处于禁用状态');
       $('#ai-plan-close').click();
+
+      mockMode = 'gap';
+      set('#ai-plan-focus', '线性代数');
+      $('#ai-plan-btn').click();
+      await waitIdle();
+      await waitFor(() => !$('#ai-plan-gap-panel').hidden, '缺口引导卡片未展示');
+      if (!$('#ai-plan-gap-badge').textContent.includes('0 份命中')) throw new Error('缺口徽章文案不正确');
+      $('#ai-plan-gap-add-source').click();
+      await waitFor(() => !$('#page-sources').hidden && !$('#source-tab-text').hidden, '点击去知识库补料未跳转新建文字页签');
+      if ($('#source-text-title').value !== '线性代数') throw new Error('跳转知识库时未自动带入缺失方向标题');
+      set('#source-text-title', '');
+      await go('planning');
+      set('#ai-plan-focus', '');
     } finally {
       window.fetch = realFetch;
     }

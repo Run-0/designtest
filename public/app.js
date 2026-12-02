@@ -168,6 +168,7 @@ export class AiConnectionStatus {
   let toastTimer = null;
   let stateChanged = false;
   let aiPlanSuggestions = [];
+  let currentPlanGap = null;
   let currentDiagnosed = null;
 
   const ui = {
@@ -1277,7 +1278,63 @@ export class AiConnectionStatus {
     });
   });
 
+  function renderGapChips(container, labelText, items) {
+    if (!container) return;
+    container.replaceChildren();
+    if (!Array.isArray(items) || !items.length) {
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
+    container.append(el('span', 'gap-block-label', labelText));
+    items.forEach(textValue => container.append(el('span', 'pill', textValue)));
+  }
+
+  function renderAiPlanGap(gap) {
+    currentPlanGap = gap || null;
+    const panel = $('#ai-plan-gap-panel');
+    if (!panel) return;
+    if (!gap) {
+      panel.hidden = true;
+      $('#ai-plan-gap-missing')?.replaceChildren();
+      $('#ai-plan-gap-themes')?.replaceChildren();
+      return;
+    }
+    $('#ai-plan-panel').hidden = true;
+    aiPlanSuggestions = [];
+    panel.hidden = false;
+
+    const searched = number(gap.searchedCount || 0);
+    const matched = number(gap.matchedCount || 0);
+    const badgeText = gap.gapType === 'empty_library'
+      ? '知识库暂无资料'
+      : gap.gapType === 'no_local_match'
+        ? `已查 ${searched} 份资料 · 0 份命中 · 未消耗模型额度`
+        : `已查 ${searched} 份资料 · 匹配 ${matched} 份（依据不足）`;
+    text('#ai-plan-gap-badge', badgeText);
+
+    const titleText = gap.focus
+      ? (gap.gapType === 'no_local_match'
+          ? `当前知识库暂未收录与「${gap.focus}」直接相关的内容`
+          : `现有资料中与「${gap.focus}」相关的依据不足以出题`)
+      : '当前知识库资料尚不足以规划新选题';
+    text('#ai-plan-gap-title', titleText);
+    text('#ai-plan-gap-reason', gap.reason || '请先在知识库补充相关资料后重试。');
+
+    renderGapChips($('#ai-plan-gap-missing'), '建议补充：', gap.missing);
+    const closestTitles = Array.isArray(gap.closestSources) ? gap.closestSources.map(s => s?.title).filter(Boolean) : [];
+    if (closestTitles.length) {
+      renderGapChips($('#ai-plan-gap-themes'), '最接近的现有资料：', closestTitles);
+    } else {
+      renderGapChips($('#ai-plan-gap-themes'), '当前库内已有方向：', gap.existingThemes);
+    }
+
+    const clearBtn = $('#ai-plan-gap-clear-focus');
+    if (clearBtn) clearBtn.hidden = !gap.focus;
+  }
+
   function renderAiPlanPanel(data) {
+    renderAiPlanGap(null);
     aiPlanSuggestions = data?.candidates || [];
     const panel = $('#ai-plan-panel');
     const container = $('#ai-plan-candidates');
@@ -1296,6 +1353,15 @@ export class AiConnectionStatus {
       lbl.htmlFor = cb.id;
       header.append(cb, lbl);
       card.append(header, el('p', 'candidate-angle', c.angle), el('p', 'candidate-reason', c.reason));
+      const boundTitles = (c.sourceIds || [])
+        .map(sid => state.sources.find(s => s.id === sid)?.title)
+        .filter(Boolean);
+      if (boundTitles.length) {
+        const refRow = el('div', 'candidate-sources');
+        refRow.append(el('span', '', '绑定资料：'));
+        boundTitles.forEach(t => refRow.append(el('span', 'pill', t)));
+        card.append(refRow);
+      }
       cb.addEventListener('change', () => {
         card.classList.toggle('selected', cb.checked);
         updateAiPlanCount();
@@ -1316,12 +1382,43 @@ export class AiConnectionStatus {
     const count = Number($('#plan-count')?.value) || 3;
     const focus = $('#ai-plan-focus')?.value.trim() || '';
     runAction(event.currentTarget, '#plan-error', async () => {
-      const res = await request('/api/plan/ai-suggest', { method: 'POST', body: { count, focus } });
-      renderAiPlanPanel(res);
-      showToast(`已生成 ${res.candidates.length} 个建议选题`);
+      renderAiPlanGap(null);
+      try {
+        const res = await request('/api/plan/ai-suggest', { method: 'POST', body: { count, focus } });
+        renderAiPlanPanel(res);
+        showToast(`已生成 ${res.candidates.length} 个建议选题`);
+      } catch (error) {
+        if (error?.code === 'needs_materials' && error.data?.gap) {
+          renderAiPlanGap(error.data.gap);
+          return;
+        }
+        throw error;
+      } finally {
+        await loadConnectionStatus();
+      }
     });
   });
   $('#ai-plan-close')?.addEventListener('click', () => { $('#ai-plan-panel').hidden = true; aiPlanSuggestions = []; });
+  $('#ai-plan-gap-close')?.addEventListener('click', () => renderAiPlanGap(null));
+  $('#ai-plan-gap-add-source')?.addEventListener('click', () => {
+    if (busy) return;
+    const gapFocus = currentPlanGap?.focus || $('#ai-plan-focus')?.value.trim() || '';
+    renderAiPlanGap(null);
+    navigate('sources', { focus: false });
+    switchSourceTab('text');
+    const titleInput = $('#source-text-title');
+    if (titleInput && !titleInput.value.trim() && gapFocus) {
+      titleInput.value = gapFocus.slice(0, 200);
+    }
+    $('#source-text-content')?.focus();
+  });
+  $('#ai-plan-gap-clear-focus')?.addEventListener('click', () => {
+    if (busy) return;
+    const focusInput = $('#ai-plan-focus');
+    if (focusInput) focusInput.value = '';
+    renderAiPlanGap(null);
+    $('#ai-plan-btn')?.click();
+  });
   $('#ai-plan-confirm')?.addEventListener('click', event => {
     if (busy) return;
     const selected = $$('#ai-plan-candidates input[type="checkbox"]')

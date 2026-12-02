@@ -115,7 +115,7 @@
 
             <div class="ai-suggest-toolbar">
               <label class="sr-only" for="ai-plan-focus">本轮选题范围陈述（选填）</label>
-              <input id="ai-plan-focus" class="input ai-focus-input" maxlength="200" placeholder="可选：写一句想出题的方向或范围（留空则按人设与知识库自动挑）">
+              <input id="ai-plan-focus" class="input ai-focus-input" maxlength="200" placeholder="可选：想聚焦的专题方向（如：专升本；留空则按人设与全库自动挑）">
               <div class="ai-toolbar-controls">
                 <label class="sr-only" for="plan-count">生成数量</label>
                 <select id="plan-count" name="count" class="select-sm">
@@ -163,6 +163,23 @@
                 <button class="btn btn-primary btn-sm" id="ai-plan-confirm" type="button" disabled>确认采纳</button>
               </div>
               <p class="form-error" id="ai-plan-error" role="alert" hidden></p>
+            </div>
+
+            <div id="ai-plan-gap-panel" class="inline-suggest-box gap-card" hidden role="region" aria-label="知识库资料缺口引导">
+              <div class="suggest-head">
+                <div class="gap-head-meta">
+                  <span id="ai-plan-gap-badge" class="pill status-reviewed">资料缺口提醒</span>
+                  <strong id="ai-plan-gap-title">当前方向在知识库中缺乏足够依据</strong>
+                </div>
+                <button class="btn btn-ghost btn-sm" id="ai-plan-gap-close" type="button">收起</button>
+              </div>
+              <p id="ai-plan-gap-reason" class="gap-reason"></p>
+              <div id="ai-plan-gap-missing" class="gap-detail-block" hidden></div>
+              <div id="ai-plan-gap-themes" class="gap-detail-block" hidden></div>
+              <div class="suggest-foot">
+                <button class="btn btn-primary btn-sm" id="ai-plan-gap-add-source" type="button">+ 去知识库补充资料</button>
+                <button class="btn btn-secondary btn-sm" id="ai-plan-gap-clear-focus" type="button" hidden>清空方向，按现有全库出题</button>
+              </div>
             </div>
 
             <div class="filter-pills" id="status-filters" role="group" aria-label="按内容状态筛选"></div>
