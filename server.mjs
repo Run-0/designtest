@@ -186,7 +186,18 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
         return json(res, 200, extractDocumentSource({ fileName: input.fileName, base64: input.base64 }));
       }
       if (req.method === 'POST' && url.pathname === '/api/plan/ai-suggest') {
-        await bodyOf(req);
+        const input = await bodyOf(req);
+        if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'count' && k !== 'focus')) {
+          throw new InputError('选题规划请求参数无效。');
+        }
+        const count = input.count === undefined ? 3 : input.count;
+        if (!Number.isSafeInteger(count) || count < 1 || count > 5) {
+          throw new InputError('生成数量须为 1 到 5 之间的整数。');
+        }
+        const focus = input.focus === undefined ? '' : input.focus;
+        if (typeof focus !== 'string' || focus.trim().length > 200 || focus.includes('\0')) {
+          throw new InputError('选题范围陈述须为不超过 200 字的有效文本。');
+        }
         if (!ai) throw new InputError('隔离测试服务未配置模型客户端。');
         const availability = connectionStatus().availability;
         if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
@@ -196,7 +207,7 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
         }
         aiOperation = true;
         try {
-          const result = await generateAiPlan(ai, structuredClone(state), { remainingMinutes: budget.remainingMinutes });
+          const result = await generateAiPlan(ai, structuredClone(state), { remainingMinutes: budget.remainingMinutes, count, focus });
           return json(res, 200, {
             candidates: result.candidates,
             totalMinutes: result.totalMinutes,

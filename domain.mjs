@@ -54,7 +54,7 @@ export function createInitialState() {
       createdAt: now(),
     }],
     items: [],
-    events: [{ id: id(), type: 'setup', message: '本地工作台已准备好。当前为模板演示，尚未调用 AI 或连接平台账号。', createdAt: now() }],
+    events: [{ id: id(), type: 'setup', message: '本地工作台已准备好。当前尚未调用 AI 或连接平台账号，可先手动创作并管理知识库。', createdAt: now() }],
   };
 }
 
@@ -121,20 +121,6 @@ function plan(state, body) {
   }));
   state.items.push(...created);
   event(state, 'plan', `用内置模板创建了 ${created.length} 个选题，预计制作 ${created.length * 40} 分钟（人工估计，非模型预测）。`);
-}
-
-function draft(state, item) {
-  if (item.status === 'published') fail('已发布内容不能重新生成，请保留历史记录。');
-  if (item.body) fail('这条内容已有草稿。请直接编辑，避免覆盖你的修改。');
-  const sources = state.sources.filter(source => source.kind === 'user');
-  const selected = (sources.length ? sources : state.sources).slice(0, 3);
-  item.sourceIds = selected.map(source => source.id);
-  const refs = selected.map((source, index) => `资料 ${index + 1}：${source.title}\n摘录：${source.content.slice(0, 420)}`).join('\n\n');
-  item.body = `${item.title}\n\n【模板草稿，请补充真实经历后再发布】\n\n写给：${state.profile.audience}\n内容角度：${item.angle}\n\n一、先说一个具体问题\n[待补充：你真实遇到的问题、使用场景，不要编造经历。]\n\n二、给出可执行的方法\n[待补充：结合下方资料，用自己的话写出 2—3 个步骤；资料不支持的结论不要写。]\n\n三、展示你的验证过程\n[待补充：自己的截图、操作过程和观察结果。没有验证就明确说明。]\n\n四、告诉读者适用边界\n[待补充：哪些情况可能不适用；不要承诺效果。]\n\n参考资料（供编辑核对，发布前整理）：\n${refs || '暂无资料。请先在参考资料页添加内容。'}\n\n写作约束：${state.profile.tone}\n说明：这是固定结构模板与资料摘录，不是 AI 自动创作，不代表事实已被核查。`;
-  item.revision += 1;
-  item.review = null;
-  item.status = 'draft';
-  event(state, 'draft', `「${item.title}」已建立模板草稿，需要人工补充真实内容。`);
 }
 
 function review(state, item) {
@@ -217,7 +203,7 @@ export function mutate(original, method, path, body = {}) {
     event(state, 'source', `已保存${label}「${source.title}」。链接仅作来源记录，不会自动抓取。`);
   } else {
     const sourceMatch = path.match(/^\/api\/sources\/([^/]+)$/);
-    const itemMatch = path.match(/^\/api\/items\/([^/]+)(?:\/(draft|review|approve|publish|metrics|archive|unarchive))?$/);
+    const itemMatch = path.match(/^\/api\/items\/([^/]+)(?:\/(review|approve|publish|metrics|archive|unarchive))?$/);
     if (method === 'DELETE' && sourceMatch) {
       const source = state.sources.find(entry => entry.id === sourceMatch[1]);
       if (!source) fail('资料不存在。', 404);
@@ -250,8 +236,7 @@ export function mutate(original, method, path, body = {}) {
         item.review = null;
         item.status = 'draft';
         event(state, 'edit', `「${item.title}」保存为第 ${item.revision} 版，需重新检查与确认。`);
-      } else if (method === 'POST' && action === 'draft') draft(state, item);
-      else if (method === 'POST' && action === 'review') review(state, item);
+      } else if (method === 'POST' && action === 'review') review(state, item);
       else if (method === 'POST' && action === 'approve') {
         if (item.status !== 'reviewed' || item.review?.revision !== item.revision) fail('请先对当前版本运行内容检查。');
         if (item.review.checks.some(check => check.level === 'blocker')) fail('请先修复检查中的待修复项，再重新检查。');

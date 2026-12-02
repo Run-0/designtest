@@ -152,12 +152,40 @@ const PAGE_SCRIPT = String.raw`async () => {
     if (!badge || !badge.textContent.includes('视频字幕')) throw new Error('视频字幕标签未正确渲染');
   });
 
-  await step('创建计划、删除多余选题并进入创作空间', async () => {
+  await step('手动创建选题（已移除假模板按钮）、删除多余选题并进入创作空间', async () => {
     await go('planning');
-    set('#plan-count', '2');
-    $('#plan-form').requestSubmit();
-    await waitIdle();
-    await waitFor(() => document.querySelectorAll('#content-list .list-row').length === 2, '计划未创建');
+    if ($('#template-plan-btn')) throw new Error('界面不应再存在模板选题假数据按钮');
+    if (!$('#ai-plan-focus') || !$('#plan-count')) throw new Error('选题方向陈述框或数量下拉缺失');
+
+    // 验证 AI 生成选题建议后，“确认采纳”无需反复取消再勾选即可直接点击
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (url, opts) => {
+      if (String(url).endsWith('/api/plan/ai-suggest')) {
+        return new Response(JSON.stringify({
+          candidates: [{ title: 'AI 建议直接采纳回归选题', angle: '直击重点', reason: '回归校验', estimatedMinutes: 40, sourceIds: [] }],
+          totalMinutes: 40, remainingMinutes: 140, reason: '模拟建议', budget: { remainingCny: 1 },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return realFetch(url, opts);
+    };
+    try {
+      $('#ai-plan-btn').click();
+      await waitIdle();
+      await waitFor(() => !$('#ai-plan-panel').hidden, 'AI 选题候选面板未展开');
+      if ($('#ai-plan-confirm').disabled) throw new Error('生成选题建议后默认全选，“确认采纳”不应处于禁用状态');
+      $('#ai-plan-close').click();
+    } finally {
+      window.fetch = realFetch;
+    }
+
+    for (const title of ['手动测试选题甲', '手动测试选题乙']) {
+      $('#manual-topic-btn').click();
+      await waitFor(() => !$('#manual-topic-panel').hidden, '手动建选题面板未打开');
+      set('#manual-topic-title', title);
+      $('#manual-topic-form').requestSubmit();
+      await waitIdle();
+    }
+    await waitFor(() => document.querySelectorAll('#content-list .list-row').length === 2, '手动选题未创建');
     if ($('#content-list').textContent.includes('预计')) throw new Error('待写选题仍展示预计耗时标签');
     document.querySelector('.delete-topic-btn').click();
     await waitIdle();
@@ -165,10 +193,7 @@ const PAGE_SCRIPT = String.raw`async () => {
     document.querySelector('#content-list .list-row').click();
     await waitFor(() => !$('#page-studio').hidden, '点击计划后未进入创作空间');
     if ($('[data-studio-tab="interview"]')) throw new Error('创作空间不应再展示 30 秒录实测页签');
-    $('#generate-draft').click();
-    await waitIdle();
-    if (!($('#editor-body').value || '').includes('模板草稿')) throw new Error('模板草稿未生成');
-    if (!$('#generate-draft').disabled) throw new Error('已有正文时模板按钮应禁用');
+    if ($('#generate-draft')) throw new Error('创作空间不应再展示模板起草按钮');
   });
 
   await step('编辑、检查并送入待发布（内嵌页签）', async () => {

@@ -132,11 +132,18 @@ test('HTTP：完整人工工作流持久化，关闭服务再启动后 state 与
   response = await write(first, 'POST', '/api/sources', { title: '测试自有记录', content: '先记录待办，再复盘下一步，不宣称已有真实实验结果。' });
   assert.equal(response.status, 200);
   const sourceId = response.json.sources.at(-1).id;
-  response = await write(first, 'POST', '/api/plan', { count: 1 });
+  response = await write(first, 'POST', '/api/plan', {
+    items: [{
+      title: '持久化测试选题',
+      angle: '把待办分三类',
+      reason: '验证完整人工工作流与关联资料',
+      estimatedMinutes: 40,
+      sourceIds: [sourceId],
+    }],
+  });
   assert.equal(response.status, 200);
   const id = response.json.items[0].id;
   for (const [method, suffix, body] of [
-    ['POST', '/draft', {}],
     ['PATCH', '', { title: '持久化测试标题', body: '这是自动测试正文：先写出要做的事情，再拆解下一步，最后记录适用边界；只是测试工作流，不代表真实实验数据，也不声称有自动发布或事实核查能力。' }],
     ['POST', '/review', {}],
     ['POST', '/approve', {}],
@@ -331,7 +338,7 @@ test('HTTP：未知页面、接口、资源及不支持的方法返回 404', asy
     errorResponse(await request(server, path), 404);
   }
   for (const [method, path] of [
-    ['POST', '/api/not-found'], ['POST', '/api/items/missing/draft'],
+    ['POST', '/api/not-found'], ['POST', '/api/items/missing/review'], ['POST', '/api/items/missing/draft'],
     ['DELETE', '/api/sources/missing'], ['PUT', '/api/profile'], ['PATCH', '/'],
   ]) errorResponse(await write(server, method, path), 404);
   await unchanged(server, fixture, before);
@@ -528,9 +535,9 @@ test('HTTP：POST /api/items/:id/review 支持合并本地阻断与 AI 对照核
 
   const planned = await write(server, 'POST', '/api/plan', { count: 1 });
   const itemId = planned.json.items[0].id;
-  await write(server, 'POST', `/api/items/${itemId}/draft`, {});
+  await write(server, 'PATCH', `/api/items/${itemId}`, { body: '这是一段尚未补充完毕的草稿：\n[待补充：真实实验观察后再提交]' });
 
-  // 1) 模板稿仍包含 [待补充：…] 阻断项：传 aiVerify=true 必须先被本地阻断，绝不花钱调 AI
+  // 1) 草稿包含 [待补充：…] 阻断项：传 aiVerify=true 必须先被本地阻断，绝不花钱调 AI
   const blockedRes = await write(server, 'POST', `/api/items/${itemId}/review`, { aiVerify: true });
   assert.equal(blockedRes.status, 200);
   assert.equal(chatCalls, 0, '存在本地阻断项时不得调用 AI 核查');
@@ -546,4 +553,44 @@ test('HTTP：POST /api/items/:id/review 支持合并本地阻断与 AI 对照核
   const okItem = okRes.json.items.find(i => i.id === itemId);
   assert.ok(okItem.review.checks.some(c => c.message.includes('[AI 对照核查·结论] 正文步骤与资料完全吻合')));
   assert.ok(okItem.review.checks.some(c => c.message.includes('已完成本地规则检查 + AI 对照资料核查')));
+});
+
+test('HTTP：POST /api/plan/ai-suggest 接收并校验 count 与 focus 参数并传给规划模型', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-ai-plan-opts-'));
+  const dataFile = join(dir, 'workspace.json');
+  let capturedBody = null;
+  const aiClient = {
+    status: () => ({
+      configured: true, provider: 'DeepSeek', model: 'deepseek-flash', lastVerifiedAt: '2026-12-02T00:00:00.000Z',
+      budget: { limitCny: 6, reservedCny: 0, remainingCny: 6, attempts: 0 },
+      availability: { code: 'ready', canGenerateDraft: true, message: 'ready', checkedAt: '2026-12-02T00:00:00.000Z', priceCheckedUntil: '2026-12-16T00:00:00.000Z', remoteChecked: false },
+    }),
+    chat: async messages => {
+      capturedBody = JSON.parse(messages[1].content);
+      return {
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            status: 'plan',
+            reason: '按要求生成 1 条聚焦主题',
+            candidates: [{ title: '聚焦主题一', angle: '聚焦切口', reason: '贴合需求', estimatedMinutes: 40, sourceIds: [] }],
+          }),
+        },
+        usage: { promptTokens: 50, completionTokens: 40, totalTokens: 90 },
+        model: 'deepseek-flash', provider: 'DeepSeek', requestId: 'plan-1',
+      };
+    },
+  };
+  const server = createApp({ dataFile, aiClient });
+  t.after(async () => { await closeServer(server); await rm(dir, { recursive: true, force: true }); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  const badCount = await write(server, 'POST', '/api/plan/ai-suggest', { count: 9 });
+  assert.equal(badCount.status, 400);
+
+  const okRes = await write(server, 'POST', '/api/plan/ai-suggest', { count: 1, focus: '侧重实用对比' });
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.json.candidates.length, 1);
+  assert.equal(capturedBody.requestedCount, 1);
+  assert.equal(capturedBody.userRequirement, '侧重实用对比');
 });

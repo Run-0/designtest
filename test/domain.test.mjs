@@ -36,7 +36,6 @@ function planned(count = 1, weeklyHours = 40) {
 }
 
 function approve(state, id) {
-  state = apply(state, 'POST', itemPath(id, 'draft'));
   state = apply(state, 'PATCH', itemPath(id), { body: BODY });
   state = apply(state, 'POST', itemPath(id, 'review'));
   return apply(state, 'POST', itemPath(id, 'approve'));
@@ -206,9 +205,8 @@ test('计划：idea、draft、reviewed、approved 均占用未完成预算', () 
   let state = planned(1, 1);
   const id = state.items[0].id;
   rejects(state, 'POST', '/api/plan', { count: 1 });
-  state = apply(state, 'POST', itemPath(id, 'draft'));
-  rejects(state, 'POST', '/api/plan', { count: 1 });
   state = apply(state, 'PATCH', itemPath(id), { body: BODY });
+  rejects(state, 'POST', '/api/plan', { count: 1 });
   state = apply(state, 'POST', itemPath(id, 'review'));
   rejects(state, 'POST', '/api/plan', { count: 1 });
   state = apply(state, 'POST', itemPath(id, 'approve'));
@@ -317,40 +315,10 @@ test('参考资料：100 份上限，删除未引用资料后可再新增', () =
   rejects(removed, 'DELETE', '/api/sources/not-found', {}, 404);
 });
 
-test('草稿：优先引用最多三份用户资料，不覆盖已有正文', () => {
-  let state = planned();
-  for (let index = 1; index <= 4; index += 1) state = source(state, `用户资料 ${index}`);
-  const id = state.items[0].id;
-  const drafted = apply(state, 'POST', itemPath(id, 'draft'));
-  const item = drafted.items[0];
-  assert.equal(item.status, 'draft');
-  assert.equal(item.revision, 1);
-  assert.equal(item.review, null);
-  assert.deepEqual(item.sourceIds, state.sources.filter(entry => entry.kind === 'user').slice(0, 3).map(entry => entry.id));
-  assert.match(item.body, /用户资料 1/);
-  assert.match(item.body, /用户资料 3/);
-  assert.doesNotMatch(item.body, /用户资料 4|内置演示：/);
-  assert.match(item.body, /不是 AI 自动创作/);
-  rejects(drafted, 'POST', itemPath(id, 'draft'));
-});
-
-test('草稿：没有用户资料时引用内置演示，没有任何资料也给出提示', () => {
+test('检查：两种冒号占位符“[待补充：…]”均阻止人工确认', () => {
   let state = planned();
   const id = state.items[0].id;
-  const drafted = apply(state, 'POST', itemPath(id, 'draft'));
-  assert.deepEqual(drafted.items[0].sourceIds, [state.sources[0].id]);
-  assert.match(drafted.items[0].body, /内置演示/);
-  state = apply(state, 'DELETE', `/api/sources/${state.sources[0].id}`);
-  state = apply(state, 'POST', itemPath(id, 'draft'));
-  assert.deepEqual(state.items[0].sourceIds, []);
-  assert.match(state.items[0].body, /暂无资料/);
-});
-
-test('草稿：默认占位符与两种冒号占位符均阻止人工确认', () => {
-  let state = planned();
-  const id = state.items[0].id;
-  state = apply(state, 'POST', itemPath(id, 'draft'));
-  const cases = [state.items[0].body, `${BODY}\n[待补充：真实经历]`, `${BODY}\n[待补充:真实经历]`];
+  const cases = [`${BODY}\n[待补充：真实经历]`, `${BODY}\n[待补充:真实经历]`];
   for (const body of cases) {
     let candidate = apply(state, 'PATCH', itemPath(id), { body });
     candidate = apply(candidate, 'POST', itemPath(id, 'review'));
@@ -361,18 +329,18 @@ test('草稿：默认占位符与两种冒号占位符均阻止人工确认', ()
   }
 });
 
-test('状态机：draft → review → approve → publish，只登记人工发布', () => {
+test('状态机：PATCH 保存草稿 → review → approve → publish，只登记人工发布', () => {
   let state = planned();
   const id = state.items[0].id;
   rejects(state, 'POST', itemPath(id, 'approve'));
   rejects(state, 'POST', itemPath(id, 'publish'), { url: 'https://example.com/post' });
-  state = apply(state, 'POST', itemPath(id, 'draft'));
-  rejects(state, 'POST', itemPath(id, 'approve'));
   state = apply(state, 'PATCH', itemPath(id), { body: BODY });
-  assert.equal(state.items[0].revision, 2);
+  assert.equal(state.items[0].status, 'draft');
+  assert.equal(state.items[0].revision, 1);
+  rejects(state, 'POST', itemPath(id, 'approve'));
   state = apply(state, 'POST', itemPath(id, 'review'));
   assert.equal(state.items[0].status, 'reviewed');
-  assert.equal(state.items[0].review.revision, 2);
+  assert.equal(state.items[0].review.revision, 1);
   assert.ok(Number.isFinite(Date.parse(state.items[0].review.createdAt)));
   assert.ok(state.items[0].review.checks.some(check => check.level === 'pass'));
   rejects(state, 'POST', itemPath(id, 'publish'), { url: 'https://example.com/post' });
@@ -484,25 +452,29 @@ test('发布：非法或带凭据 URL 不能改变 approved 状态', () => {
   assert.equal(state.items[0].publishedUrl, null);
 });
 
-test('已发布：锁定标题正文、草稿、审核、重复确认和重复登记', () => {
+test('已发布：锁定标题正文、审核、重复确认和重复登记', () => {
   const state = published();
   const id = state.items[0].id;
   rejects(state, 'PATCH', itemPath(id), { title: '不应保存' });
   rejects(state, 'PATCH', itemPath(id), { body: BODY });
-  for (const action of ['draft', 'review', 'approve', 'publish']) {
+  for (const action of ['review', 'approve', 'publish']) {
     rejects(state, 'POST', itemPath(id, action), { url: 'https://example.com/changed' });
   }
 });
 
 test('引用资料：草稿与已发布引用不能删除，未引用资料可删', () => {
-  let state = source(planned());
-  const id = state.items[0].id;
+  let state = apply(createInitialState(), 'POST', '/api/profile', { weeklyHours: 40 });
+  state = source(state);
   const sourceId = state.sources.at(-1).id;
-  state = apply(state, 'POST', itemPath(id, 'draft'));
+  state = apply(state, 'POST', '/api/plan', {
+    items: [{ title: '引用资料测试选题', angle: '角度', reason: '理由', estimatedMinutes: 40, sourceIds: [sourceId] }],
+  });
+  const id = state.items[0].id;
   rejects(state, 'DELETE', `/api/sources/${sourceId}`);
   state = apply(state, 'DELETE', `/api/sources/${state.sources[0].id}`);
   assert.deepEqual(state.sources.map(entry => entry.id), [sourceId]);
   state = apply(state, 'PATCH', itemPath(id), { body: BODY });
+  rejects(state, 'DELETE', `/api/sources/${sourceId}`);
   state = apply(state, 'POST', itemPath(id, 'review'));
   state = apply(state, 'POST', itemPath(id, 'approve'));
   state = apply(state, 'POST', itemPath(id, 'publish'), { url: 'https://example.com/post' });
@@ -610,9 +582,9 @@ test('恶意参数：拒绝非对象请求、未知资源与方法，不允许�
   for (const body of [null, false, 1, 'text', [], NaN]) rejects(state, 'POST', '/api/profile', body);
   for (const [method, path] of [
     ['POST', '/api/unknown'], ['GET', '/api/profile'], ['PUT', itemPath(id)],
-    ['POST', itemPath('missing', 'draft')], ['POST', itemPath(id, 'delete')],
+    ['POST', itemPath('missing', 'review')], ['POST', itemPath(id, 'draft')], ['POST', itemPath(id, 'delete')],
     ['DELETE', '/api/sources/../../workspace.json'], ['PATCH', '/api/items/__proto__'],
-    ['POST', '/api/items/%2e%2e/draft'],
+    ['POST', '/api/items/%2e%2e/review'],
   ]) rejects(state, method, path, {}, 404);
   const input = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"name":"安全标题","mode":"agent"}');
   const bodyBefore = structuredClone(input);

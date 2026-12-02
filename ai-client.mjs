@@ -58,7 +58,7 @@ export function describeAiAvailability({ configured, budget, paused = false, loc
     message = '无法读取可靠的测试预算，AI 已暂停。请人工核对账本，不要清零或删除；已有草稿仍可查看和编辑。';
   } else if (!configured) {
     code = 'not_configured';
-    message = '尚未配置可用的本机专用凭据。请在连接页完成只读验证；模板与已有草稿仍可使用。';
+    message = '尚未配置可用的本机专用凭据。请在连接页完成只读验证；手动创作与已有草稿仍可使用。';
   } else if (paused) {
     code = 'usage_paused';
     message = '用量异常保护已暂停 AI，请人工核对预算记录。刷新不会解除保护，已有草稿不受影响。';
@@ -297,7 +297,7 @@ export function createAiClient({ directory, fetchImpl = fetch, protect = value =
         method: 'POST', headers: { Authorization: `Bearer ${key()}`, 'Content-Type': 'application/json' },
         body: serialized, signal: AbortSignal.timeout(65000), redirect: 'error',
       });
-      if (!response.ok) throw new InputError(`模型生成未成功（HTTP ${response.status}）。没有自动重试，也没有替换成模板。`);
+      if (!response.ok) throw new InputError(`模型生成未成功（HTTP ${response.status}）。没有自动重试，也没有覆盖或替换原稿。`);
       const result = await response.json();
       const choice = result?.choices?.[0];
       record.responseShape = {

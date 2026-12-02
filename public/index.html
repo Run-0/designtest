@@ -109,22 +109,48 @@
             <div class="panel-head">
               <h1 id="planning-title" tabindex="-1">当前未发布队列</h1>
               <div class="btn-group">
-                <form id="plan-form" class="inline-plan-form">
-                  <label class="sr-only" for="plan-count">模板数量</label>
-                  <select id="plan-count" name="count" class="select-sm">
-                    <option value="1">1 条</option>
-                    <option value="2">2 条</option>
-                    <option value="3" selected>3 条</option>
-                    <option value="4">4 条</option>
-                    <option value="5">5 条</option>
-                  </select>
-                  <button class="btn btn-secondary btn-sm" id="template-plan-btn" type="submit">模板选题</button>
-                </form>
+                <button class="btn btn-secondary btn-sm" id="manual-topic-btn" type="button">手动加一条</button>
+              </div>
+            </div>
+
+            <div class="ai-suggest-toolbar">
+              <label class="sr-only" for="ai-plan-focus">本轮选题范围陈述（选填）</label>
+              <input id="ai-plan-focus" class="input ai-focus-input" maxlength="200" placeholder="可选：写一句想出题的方向或范围（留空则按人设与知识库自动挑）">
+              <div class="ai-toolbar-controls">
+                <label class="sr-only" for="plan-count">生成数量</label>
+                <select id="plan-count" name="count" class="select-sm">
+                  <option value="1">1 条</option>
+                  <option value="2">2 条</option>
+                  <option value="3" selected>3 条</option>
+                  <option value="4">4 条</option>
+                  <option value="5">5 条</option>
+                </select>
                 <button class="btn btn-primary btn-sm" id="ai-plan-btn" type="button">生成选题建议</button>
               </div>
             </div>
 
             <p class="form-error" id="plan-error" role="alert" hidden></p>
+
+            <div id="manual-topic-panel" class="inline-suggest-box" hidden>
+              <div class="suggest-head">
+                <strong>手动添加新选题</strong>
+                <button class="btn btn-ghost btn-sm" id="manual-topic-close" type="button">取消</button>
+              </div>
+              <form id="manual-topic-form" class="stack">
+                <div class="field">
+                  <label for="manual-topic-title">选题标题</label>
+                  <input id="manual-topic-title" class="input" required maxlength="200" placeholder="输入你想写的具体标题">
+                </div>
+                <div class="field">
+                  <label for="manual-topic-angle">切入角度或备注（选填）</label>
+                  <input id="manual-topic-angle" class="input" maxlength="500" placeholder="例如：侧重讲清楚解题突破口与易错点">
+                </div>
+                <p class="form-error" id="manual-topic-error" role="alert" hidden></p>
+                <div class="btn-group">
+                  <button class="btn btn-primary btn-sm" id="manual-topic-submit" type="submit">加入待写队列</button>
+                </div>
+              </form>
+            </div>
 
             <div id="ai-plan-panel" class="inline-suggest-box" hidden>
               <div class="suggest-head">
@@ -221,7 +247,6 @@
                     <div class="btn-group">
                       <button class="btn btn-primary" id="save-draft" type="submit">保存修改</button>
                       <button class="btn btn-secondary" id="ai-draft" type="button" disabled>AI 资料起草</button>
-                      <button class="btn btn-secondary" id="generate-draft" type="button">模板起草</button>
                       <button class="btn btn-secondary" id="copy-draft-btn" type="button">复制正文</button>
                       <button class="btn btn-ghost" id="export-draft" type="button">导出 TXT</button>
                       <button class="btn btn-ghost" id="archive-draft-btn" type="button">移入归档</button>

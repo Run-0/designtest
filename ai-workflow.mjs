@@ -563,7 +563,19 @@ export async function generateAiDraft(ai, state, item) {
   };
 }
 
-export async function generateAiPlan(ai, state, { remainingMinutes } = {}) {
+export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, focus = '' } = {}) {
+  const targetCount = count ?? 3;
+  if (!Number.isSafeInteger(targetCount) || targetCount < 1 || targetCount > 5) {
+    throw new InputError('一次只能生成 1 到 5 条选题建议。');
+  }
+  if (focus !== undefined && typeof focus !== 'string') {
+    throw new InputError('选题方向陈述必须是文字。');
+  }
+  const cleanFocus = typeof focus === 'string' ? focus.trim() : '';
+  if (cleanFocus.length > 200 || cleanFocus.includes('\0')) {
+    throw new InputError('选题方向陈述最多 200 个字符且不能包含空字符。');
+  }
+
   const budget = remainingMinutes ?? calculateTimeBudget(state).remainingMinutes;
   if (budget < 20) {
     throw new InputError(`当前本周时间预算仅剩约 ${budget} 分钟，不足以规划新内容（每篇至少需 20 分钟）。请先完成已有任务或调整每周时间。`);
@@ -586,7 +598,17 @@ export async function generateAiPlan(ai, state, { remainingMinutes } = {}) {
       usedCounts.set(sid, (usedCounts.get(sid) || 0) + 1);
     }
   }
-  const prioritizedPool = [...pool].sort((a, b) => (usedCounts.get(a.id) || 0) - (usedCounts.get(b.id) || 0));
+  const focusTerms = cleanFocus ? termsOf(cleanFocus) : [];
+  const focusScoreOf = source => {
+    if (!focusTerms.length) return 0;
+    const text = `${source.title} ${source.content}`.toLowerCase();
+    return focusTerms.reduce((sum, term) => sum + (text.includes(term) ? 1 : 0), 0);
+  };
+  const prioritizedPool = [...pool].sort((a, b) => {
+    const scoreDiff = focusScoreOf(b) - focusScoreOf(a);
+    if (scoreDiff !== 0) return scoreDiff;
+    return (usedCounts.get(a.id) || 0) - (usedCounts.get(b.id) || 0);
+  });
   const excerptLimit = prioritizedPool.length <= 5 ? 260 : prioritizedPool.length <= 15 ? 110 : 55;
   const materialsSummary = [];
   let summaryBytes = 0;
@@ -597,7 +619,7 @@ export async function generateAiPlan(ai, state, { remainingMinutes } = {}) {
       excerpt: s.content.slice(0, excerptLimit),
     };
     const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8');
-    if (materialsSummary.length >= 1 && summaryBytes + entryBytes > 6500) break;
+    if (materialsSummary.length >= 1 && summaryBytes + entryBytes > 6200) break;
     materialsSummary.push(entry);
     summaryBytes += entryBytes;
     if (materialsSummary.length >= 25) break;
@@ -625,19 +647,22 @@ export async function generateAiPlan(ai, state, { remainingMinutes } = {}) {
 
   const planPrompt = [
     '只返回一个JSON对象，字段严格为：',
-    '{"status":"plan"或"needs_materials","reason":"规划思路或资料不足说明，不超过200字","candidates":[{"title":"中文标题，不超过30字","angle":"切入角度，说明针对受众讲什么，不超过150字","reason":"为什么适合本周目标与受众，不超过150字","estimatedMinutes":30到60之间的整数,"sourceIds":["引用的资料id"]}]}。',
-    `本周可用时间上限为 ${budget} 分钟。建议规划 2 到 3 个选题，所有 candidates 的 estimatedMinutes 之和必须小于或等于 ${budget}。`,
+    '{"status":"plan"或"needs_materials","reason":"规划思路或资料不足说明，不超过200字","candidates":[{"title":"中文标题，不超过30字","angle":"切入角度，说明针对受众讲什么，不超过150字","reason":"为什么适合本周目标与受众，不超过150字","estimatedMinutes":20到60之间的整数,"sourceIds":["引用的资料id"]}]}。',
+    `请严格生成 ${targetCount} 个候选选题（candidates 数组长度必须等于 ${targetCount}，不要固定返回3条）；所有 candidates 的 estimatedMinutes 之和必须小于或等于 ${budget}（如预算较紧，每篇可设20到40分钟以凑足数量）。`,
     '选题必须围绕创作者的受众定位与可用资料展开；优先选择尚未创作过的资料；标题严禁凭空编造或错用与资料不一致的编号（如自创 #06 等序号）；不得重复已有选题；sourceIds 只能来自提供的资料清单。',
+    ...(cleanFocus ? ['用户额外指定了本轮选题要求 userRequirement，请务必优先围绕该范围/方向从可用资料中精选出题并体现在标题和角度中；若资料里确实没有符合该要求的内容，返回 status="needs_materials" 说明缺少哪些相关资料。'] : []),
     ...(recentPerformance ? ['若提供了 recentPerformance（已发布内容的历史互动反馈），请将其作为选题方向延展参考并在 reason 中说明，但不得因果断言或承诺涨粉。'] : []),
     '若资料与受众定位完全无关，返回 status="needs_materials" 并说明缺什么。不要Markdown代码块。',
   ].join('');
 
-  const system = '你是一人公司内容运营的选题规划智能体。负责根据创作者定位、受众痛点、时间预算、历史反馈与本地已有资料，规划 2 到 3 个高质量图文选题建议。只返回规定的JSON。';
+  const system = `你是一人公司内容运营的选题规划智能体。负责根据创作者定位、受众痛点、时间预算、用户本轮需求、历史反馈与本地已有资料，精准规划 ${targetCount} 个高质量图文选题建议。只返回规定的JSON。`;
   const user = JSON.stringify({
     audience: state.profile.audience.slice(0, 160),
     positioning: state.profile.positioning.slice(0, 220),
     tone: state.profile.tone.slice(0, 120),
+    requestedCount: targetCount,
     remainingMinutes: budget,
+    ...(cleanFocus ? { userRequirement: cleanFocus } : {}),
     existingTitles: existingTitles.slice(0, 20),
     availableMaterials: materialsSummary,
     ...(recentPerformance ? { recentPerformance } : {}),
@@ -684,7 +709,6 @@ export async function generateAiPlan(ai, state, { remainingMinutes } = {}) {
     if (!title || title.length > 100 || !angle || !reason) {
       throw new InputError('候选选题缺少必要字段或超出长度限制。');
     }
-    totalMinutes += estimatedMinutes;
     validatedCandidates.push({
       title,
       angle,
@@ -692,7 +716,9 @@ export async function generateAiPlan(ai, state, { remainingMinutes } = {}) {
       estimatedMinutes,
       sourceIds: sourceIds.length ? sourceIds : [pool[0].id],
     });
+    if (validatedCandidates.length >= targetCount) break;
   }
+  totalMinutes = validatedCandidates.reduce((sum, item) => sum + item.estimatedMinutes, 0);
 
   return {
     candidates: validatedCandidates,

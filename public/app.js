@@ -417,6 +417,7 @@ export class AiConnectionStatus {
       $('#main-content').removeAttribute('aria-busy');
       if (stateChanged) renderState();
       renderConnectionStatus();
+      updateAiPlanCount();
       stateChanged = false;
     }
   }
@@ -775,8 +776,6 @@ export class AiConnectionStatus {
     const aiReady = aiConnection.view().canGenerateDraft;
     $('#ai-draft').hidden = published;
     $('#ai-draft').disabled = published || !aiReady;
-    $('#generate-draft').hidden = published;
-    $('#generate-draft').disabled = published || Boolean(item.body) || hasBody;
     $('#export-draft').disabled = !hasBody;
     $('#archive-draft-btn').hidden = published;
 
@@ -1233,21 +1232,48 @@ export class AiConnectionStatus {
 
   $('#retry-state').addEventListener('click', boot);
 
-  // 规划与灵感评估
-  $('#plan-form').addEventListener('submit', event => {
+  // 规划、手动加选题与灵感评估
+  $('#manual-topic-btn')?.addEventListener('click', () => {
+    const panel = $('#manual-topic-panel');
+    if (!panel || busy) return;
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) {
+      setError('#manual-topic-error', '');
+      $('#manual-topic-title')?.focus();
+    }
+  });
+  $('#manual-topic-close')?.addEventListener('click', () => {
+    const panel = $('#manual-topic-panel');
+    if (panel) panel.hidden = true;
+    setError('#manual-topic-error', '');
+  });
+  $('#manual-topic-form')?.addEventListener('submit', event => {
     event.preventDefault();
     if (busy) return;
-    const count = Number($('#plan-count').value);
+    const form = event.currentTarget;
+    const title = $('#manual-topic-title')?.value.trim() || '';
+    const angle = $('#manual-topic-angle')?.value.trim() || '围绕个人定位与知识库资料展开撰写。';
     const existing = new Set(state.items.map(i => i.id));
-    runAction(event.submitter, '#plan-error', async () => {
-      await writeState('/api/plan', 'POST', { count });
+    runAction(event.submitter, '#manual-topic-error', async () => {
+      if (!title) throw new Error('请填写选题标题。');
+      await writeState('/api/plan', 'POST', {
+        items: [{
+          title,
+          angle,
+          reason: '创作者手动添加的选题',
+          estimatedMinutes: 40,
+          sourceIds: [],
+        }],
+      });
+      form.reset();
+      $('#manual-topic-panel').hidden = true;
       const created = state.items.filter(i => !existing.has(i.id));
       if (created.length) {
         ui.selectedId = created[0].id;
         ui.filter = 'all';
         ui.editorRefresh = true;
       }
-      showToast(created.length ? `已生成 ${created.length} 条模板选题` : '没有新增选题');
+      showToast('已加入待写队列');
     });
   });
 
@@ -1287,8 +1313,10 @@ export class AiConnectionStatus {
 
   $('#ai-plan-btn')?.addEventListener('click', event => {
     if (busy) return;
+    const count = Number($('#plan-count')?.value) || 3;
+    const focus = $('#ai-plan-focus')?.value.trim() || '';
     runAction(event.currentTarget, '#plan-error', async () => {
-      const res = await request('/api/plan/ai-suggest', { method: 'POST', body: {} });
+      const res = await request('/api/plan/ai-suggest', { method: 'POST', body: { count, focus } });
       renderAiPlanPanel(res);
       showToast(`已生成 ${res.candidates.length} 个建议选题`);
     });
@@ -1373,15 +1401,6 @@ export class AiConnectionStatus {
     runAction(event.submitter, '#editor-error', async () => {
       await saveEditorIfDirty();
       showToast('已保存');
-    });
-  });
-
-  $('#generate-draft').addEventListener('click', event => {
-    const item = currentItem();
-    if (!item || busy || item.status === 'published' || item.body || $('#editor-body').value.trim()) return;
-    runAction(event.currentTarget, '#editor-error', async () => {
-      await writeState('/api/items/' + encodeURIComponent(item.id) + '/draft', 'POST', {}, { editorRefresh: true });
-      showToast('已生成模板草稿');
     });
   });
 

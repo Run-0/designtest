@@ -531,3 +531,30 @@ test('verifyDraftAgainstSources：核对草稿与资料一致性，缺料时免�
   badFix.replies = ['{"verdict":"pass"'];
   await unchanged(badFix, () => assert.rejects(verifyDraftAgainstSources(badFix.ai, badFix.state, badFix.item), /有效 JSON/));
 });
+
+test('generateAiPlan：严格传参并截断生成数量 count，且优先匹配用户陈述 focus', async t => {
+  const f = await fixture(t);
+  f.state.sources = [
+    { id: 's1', title: '常见工具方法', content: '这里主要讲时间管理。', kind: 'user' },
+    { id: 's2', title: '考研积分二重积分专题', content: '讲解极坐标和直角坐标变换的二重积分题型。', kind: 'user' },
+  ];
+  f.replies = [JSON.stringify({
+    status: 'plan',
+    reason: '按用户要求挑选 1 条二重积分选题',
+    candidates: [
+      { title: '二重积分变换怎么换序', angle: '画图定限', reason: '符合需求', estimatedMinutes: 40, sourceIds: ['s2'] },
+      { title: '多余的第二条应被截断', angle: '角度2', reason: '理由2', estimatedMinutes: 40, sourceIds: ['s1'] },
+    ],
+  })];
+
+  const oneRes = await generateAiPlan(f.ai, f.state, { remainingMinutes: 160, count: 1, focus: '只出二重积分相关的题' });
+  assert.equal(oneRes.candidates.length, 1, '用户要求 1 条时结果不得多于 1 条');
+  assert.equal(oneRes.candidates[0].title, '二重积分变换怎么换序');
+  const req = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(req.requestedCount, 1);
+  assert.equal(req.userRequirement, '只出二重积分相关的题');
+  assert.equal(req.availableMaterials[0].id, 's2', '命中用户方向陈述的资料必须优先排第一');
+  assert.match(req.output, /严禁|严格生成 1 个候选选题/);
+
+  await assert.rejects(generateAiPlan(f.ai, f.state, { count: 6 }), /1 到 5 条/);
+});
