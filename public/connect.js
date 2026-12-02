@@ -1,5 +1,5 @@
 'use strict';
-import { AiConnectionStatus } from './app.js';
+import { AiConnectionStatus } from './ai-connection.js';
 
 const form = document.querySelector('#connect-form');
 const field = document.querySelector('#api-key');

@@ -357,7 +357,8 @@ test('HTTP：静态文件白名单不能读取源码、真实数据路径或任�
     '/%2e%2e%2fserver.mjs', '/..%5cserver.mjs', '/%00/server.mjs',
     `/${secretFile.replaceAll('\\', '/')}`, `/${encodeURIComponent(secretFile)}`,
     `/${encodeURIComponent(fixture.dataFile)}`, '/styles.css/../../server.mjs',
-    '/styles.css?file=../../server.mjs',
+    '/styles.css?file=../../server.mjs', '/assets/../server.mjs',
+    '/assets/%2e%2e/server.mjs', '/assets/..%5cserver.mjs', '/assets/nonexistent.js',
   ];
   for (const path of paths) {
     const response = await request(server, path);

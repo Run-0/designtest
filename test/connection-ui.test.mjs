@@ -121,9 +121,7 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
       throw new Error('导入共享类时禁止任何网络请求');
     });
     try {
-      ({ AiConnectionStatus } = await import('../public/app.js'));
-      assert.equal(querySelector.mock.callCount(), 1);
-      assert.equal(querySelector.mock.calls[0].arguments[0], '#main-content');
+      ({ AiConnectionStatus } = await import('../public/ai-connection.js'));
       assert.equal(noNetwork.mock.callCount(), 0);
     } finally {
       t.mock.restoreAll();

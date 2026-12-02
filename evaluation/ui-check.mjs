@@ -77,16 +77,20 @@ class Cdp {
 
 const PAGE_SCRIPT = String.raw`async () => {
   const $ = selector => document.querySelector(selector);
+  const shown = el => Boolean(el && !el.hidden && getComputedStyle(el).display !== 'none');
   const results = [];
-  const waitIdle = () => new Promise((resolveWait, reject) => {
-    const main = $('#main-content');
-    if (!main || main.getAttribute('aria-busy') !== 'true') return resolveWait();
-    const timer = setTimeout(() => { observer.disconnect(); reject(new Error('操作等待超时')); }, 15000);
-    const observer = new MutationObserver(() => {
-      if (main.getAttribute('aria-busy') !== 'true') { clearTimeout(timer); observer.disconnect(); resolveWait(); }
+  const waitIdle = async () => {
+    await new Promise(resolveTick => setTimeout(resolveTick, 0));
+    return new Promise((resolveWait, reject) => {
+      const main = $('#main-content');
+      if (!main || main.getAttribute('aria-busy') !== 'true') return resolveWait();
+      const timer = setTimeout(() => { observer.disconnect(); reject(new Error('操作等待超时')); }, 15000);
+      const observer = new MutationObserver(() => {
+        if (main.getAttribute('aria-busy') !== 'true') { clearTimeout(timer); observer.disconnect(); resolveWait(); }
+      });
+      observer.observe(main, { attributes: true, attributeFilter: ['aria-busy'] });
     });
-    observer.observe(main, { attributes: true, attributeFilter: ['aria-busy'] });
-  });
+  };
   const waitFor = (predicate, label) => new Promise((resolveWait, reject) => {
     if (predicate()) return resolveWait();
     const timer = setTimeout(() => { observer.disconnect(); reject(new Error(label)); }, 15000);
@@ -106,17 +110,17 @@ const PAGE_SCRIPT = String.raw`async () => {
     try { const detail = await work(); results.push({ name, ok: true, detail: detail ?? null }); }
     catch (error) { results.push({ name, ok: false, detail: error.message }); }
   };
-  const go = async page => { $('[data-page="' + page + '"]').click(); await waitFor(() => !$('#page-' + page).hidden, '页面未切换：' + page); };
+  const go = async page => { $('[data-page="' + page + '"]').click(); await waitFor(() => shown($('#page-' + page)), '页面未切换：' + page); };
 
   await step('AI 未配置时按钮禁用并给出原因', async () => {
     await go('planning');
     $('#open-settings-modal').click();
-    await waitFor(() => !$('#settings-modal').hidden, '设置弹窗未打开');
+    await waitFor(() => shown($('#settings-modal')), '设置弹窗未打开');
     $('#settings-tab-ai').click();
-    await waitFor(() => !$('#settings-pane-ai').hidden && !$('#connection-message').textContent.includes('正在读取'), 'AI 连接状态未加载');
+    await waitFor(() => shown($('#settings-pane-ai')) && !$('#connection-message').textContent.includes('正在读取'), 'AI 连接状态未加载');
     const msg = $('#connection-message').textContent.slice(0, 60);
     $('#close-settings-modal').click();
-    await waitFor(() => $('#settings-modal').hidden, '设置弹窗未关闭');
+    await waitFor(() => !shown($('#settings-modal')), '设置弹窗未关闭');
     await go('studio');
     if (!$('#ai-draft').disabled) throw new Error('AI 按钮应禁用');
     return msg;
@@ -125,7 +129,7 @@ const PAGE_SCRIPT = String.raw`async () => {
   await step('文档拖拽导入（.md）与手动补充参考资料', async () => {
     await go('sources');
     $('[data-source-tab="text"]').click();
-    await waitFor(() => !$('#source-tab-text').hidden, '新建文字资料页签未打开');
+    await waitFor(() => shown($('#source-tab-text')), '新建文字资料页签未打开');
     const file = new File(['# 拖拽导入文档标题\n\n这是浏览器回归脚本拖拽导入的 Markdown 正文内容。'], 'notes.md', { type: 'text/markdown' });
     const dt = new DataTransfer();
     dt.items.add(file);
@@ -135,19 +139,19 @@ const PAGE_SCRIPT = String.raw`async () => {
     set('#source-form [name="content"]', '这是浏览器回归脚本写入的合成资料，仅用于验证流程：先把待办分成必须完成、可以推进、暂缓处理三类，再为每项写下一步动作。');
     $('#source-form').requestSubmit();
     await waitIdle();
-    await waitFor(() => !$('#source-tab-all').hidden && document.querySelectorAll('.source-card').length === 2, '资料未出现');
+    await waitFor(() => shown($('#source-tab-all')) && document.querySelectorAll('.source-card').length === 2, '资料未出现');
   });
 
   await step('导入短视频口播字幕并验证知识库精简页签', async () => {
     if ($('[data-source-tab="interview"]')) throw new Error('知识库不应再展示 30 秒录实测页签');
     if ($('[data-source-filter="field_note"]')) throw new Error('知识库不应再展示个人实测筛选胶囊');
     $('[data-source-tab="subtitle"]').click();
-    await waitFor(() => !$('#source-tab-subtitle').hidden, '导入视频字幕页签未打开');
+    await waitFor(() => shown($('#source-tab-subtitle')), '导入视频字幕页签未打开');
     set('#subtitle-form [name="title"]', '短视频口播：如何高效专注两小时');
     set('#subtitle-form [name="content"]', '很多人以为专注靠毅力，其实只要做好两件事：第一清空桌面，第二把手机关静音放进抽屉。');
     $('#subtitle-form').requestSubmit();
     await waitIdle();
-    await waitFor(() => !$('#source-tab-all').hidden && document.querySelectorAll('.source-card').length === 3, '短视频资料未出现');
+    await waitFor(() => shown($('#source-tab-all')) && document.querySelectorAll('.source-card').length === 3, '短视频资料未出现');
     const badge = document.querySelector('.pill-video');
     if (!badge || !badge.textContent.includes('视频字幕')) throw new Error('视频字幕标签未正确渲染');
   });
@@ -188,7 +192,7 @@ const PAGE_SCRIPT = String.raw`async () => {
     try {
       $('#ai-plan-btn').click();
       await waitIdle();
-      await waitFor(() => !$('#ai-plan-panel').hidden, 'AI 选题候选面板未展开');
+      await waitFor(() => shown($('#ai-plan-panel')), 'AI 选题候选面板未展开');
       if ($('#ai-plan-confirm').disabled) throw new Error('生成选题建议后默认全选，“确认采纳”不应处于禁用状态');
       $('#ai-plan-close').click();
 
@@ -196,10 +200,10 @@ const PAGE_SCRIPT = String.raw`async () => {
       set('#ai-plan-focus', '线性代数');
       $('#ai-plan-btn').click();
       await waitIdle();
-      await waitFor(() => !$('#ai-plan-gap-panel').hidden, '缺口引导卡片未展示');
+      await waitFor(() => shown($('#ai-plan-gap-panel')), '缺口引导卡片未展示');
       if (!$('#ai-plan-gap-badge').textContent.includes('0 份命中')) throw new Error('缺口徽章文案不正确');
       $('#ai-plan-gap-add-source').click();
-      await waitFor(() => !$('#page-sources').hidden && !$('#source-tab-text').hidden, '点击去知识库补料未跳转新建文字页签');
+      await waitFor(() => shown($('#page-sources')) && shown($('#source-tab-text')), '点击去知识库补料未跳转新建文字页签');
       if ($('#source-text-title').value !== '线性代数') throw new Error('跳转知识库时未自动带入缺失方向标题');
       set('#source-text-title', '');
       await go('planning');
@@ -210,7 +214,7 @@ const PAGE_SCRIPT = String.raw`async () => {
 
     for (const title of ['手动测试选题甲', '手动测试选题乙']) {
       $('#manual-topic-btn').click();
-      await waitFor(() => !$('#manual-topic-panel').hidden, '手动建选题面板未打开');
+      await waitFor(() => shown($('#manual-topic-panel')), '手动建选题面板未打开');
       set('#manual-topic-title', title);
       $('#manual-topic-form').requestSubmit();
       await waitIdle();
@@ -221,7 +225,7 @@ const PAGE_SCRIPT = String.raw`async () => {
     await waitIdle();
     await waitFor(() => document.querySelectorAll('#content-list .list-row').length === 1, '删除选题按钮未能删掉选题');
     document.querySelector('#content-list .list-row').click();
-    await waitFor(() => !$('#page-studio').hidden, '点击计划后未进入创作空间');
+    await waitFor(() => shown($('#page-studio')), '点击计划后未进入创作空间');
     if ($('[data-studio-tab="interview"]')) throw new Error('创作空间不应再展示 30 秒录实测页签');
     if ($('#generate-draft')) throw new Error('创作空间不应再展示模板起草按钮');
   });
@@ -231,17 +235,17 @@ const PAGE_SCRIPT = String.raw`async () => {
     $('#save-draft').click();
     await waitIdle();
     $('[data-studio-tab="check"]').click();
-    await waitFor(() => !$('#studio-tab-check').hidden, '核验与确认页签未打开');
+    await waitFor(() => shown($('#studio-tab-check')), '核验与确认页签未打开');
     if (!$('#ai-verify-toggle') || !$('#ai-verify-toggle').disabled) throw new Error('AI 未配置时对照核查开关应禁用');
     $('#review-draft').click();
     await waitIdle();
     await waitFor(() => $('#review-results .check-list') !== null, '检查结果未出现');
     if ($('#approve-draft').disabled === false) throw new Error('未勾选人工确认时不应允许提交');
     $('#human-confirm').click();
-    if ($('#approve-draft').disabled) throw new Error('勾选后仍不能确认');
+    await waitFor(() => !$('#approve-draft').disabled, '勾选后仍不能确认');
     $('#approve-form').requestSubmit();
     await waitIdle();
-    await waitFor(() => !$('#go-publish-btn').hidden, '确认后未出现前往待发布按钮');
+    await waitFor(() => shown($('#go-publish-btn')), '确认后未出现前往待发布按钮');
   });
 
   await step('登记发布网址并验证创作空间不再残留已发布文章', async () => {
@@ -251,7 +255,7 @@ const PAGE_SCRIPT = String.raw`async () => {
     $('.publish-register-bar button[type="submit"]').click();
     await waitIdle();
     await go('studio');
-    await waitFor(() => !$('#editor-empty').hidden && $('#editor-content').hidden, '已发布内容仍停留在创作空间中');
+    await waitFor(() => shown($('#editor-empty')) && !shown($('#editor-content')), '已发布内容仍停留在创作空间中');
     await go('report');
     await waitFor(() => document.querySelectorAll('.publish-history-row').length > 0, '数据复盘未显示已发布历史');
     await waitFor(() => $('#metrics-item').options.length > 0, '复盘下拉未加载');
@@ -263,21 +267,21 @@ const PAGE_SCRIPT = String.raw`async () => {
     await waitIdle();
     await waitFor(() => $('#report-rows').textContent.includes('20%'), '互动率未显示 20%');
     document.querySelector('.publish-history-row').click();
-    await waitFor(() => !$('#page-studio').hidden && !$('#studio-readonly-banner').hidden, '从已发布列表点击未能以只读模式打开');
+    await waitFor(() => shown($('#page-studio')) && shown($('#studio-readonly-banner')), '从已发布列表点击未能以只读模式打开');
   });
 
   await step('侧边栏折叠与设置弹窗检查', async () => {
     $('#toggle-sidebar-btn').click();
-    if (!$('#sidebar').classList.contains('is-collapsed')) throw new Error('侧边栏未能收起');
+    await waitFor(() => $('#sidebar').classList.contains('is-collapsed'), '侧边栏未能收起');
     $('#toggle-sidebar-btn').click();
-    if ($('#sidebar').classList.contains('is-collapsed')) throw new Error('侧边栏未能重新展开');
+    await waitFor(() => !$('#sidebar').classList.contains('is-collapsed'), '侧边栏未能重新展开');
     $('#open-settings-modal').click();
-    await waitFor(() => !$('#settings-modal').hidden, '设置弹窗未打开');
+    await waitFor(() => shown($('#settings-modal')), '设置弹窗未打开');
     $('#settings-tab-account').click();
-    await waitFor(() => !$('#settings-pane-account').hidden, '工作区与备份面板未打开');
+    await waitFor(() => shown($('#settings-pane-account')), '工作区与备份面板未打开');
     if (!$('#account-display-role').textContent.includes('本地单机模式')) throw new Error('本地模式说明未渲染');
     $('#close-settings-modal').click();
-    await waitFor(() => $('#settings-modal').hidden, '设置弹窗未关闭');
+    await waitFor(() => !shown($('#settings-modal')), '设置弹窗未关闭');
   });
 
   return { results, title: document.title };
@@ -285,27 +289,28 @@ const PAGE_SCRIPT = String.raw`async () => {
 
 const NARROW_SCRIPT = String.raw`async () => {
   const $ = selector => document.querySelector(selector);
+  const shown = el => Boolean(el && !el.hidden && getComputedStyle(el).display !== 'none');
   const waitFor = predicate => new Promise((resolveWait, reject) => {
     if (predicate()) return resolveWait();
     const timer = setTimeout(() => { observer.disconnect(); reject(new Error('页面切换超时')); }, 10000);
     const observer = new MutationObserver(() => {
       if (predicate()) { clearTimeout(timer); observer.disconnect(); resolveWait(); }
     });
-    observer.observe(document.body, { subtree: true, attributes: true });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true });
   });
   const overflow = [];
   for (const page of ['planning', 'idea', 'studio', 'sources', 'publish', 'report']) {
     $('[data-page="' + page + '"]').click();
-    await waitFor(() => !$('#page-' + page).hidden);
+    await waitFor(() => shown($('#page-' + page)));
     if (document.documentElement.scrollWidth > window.innerWidth + 1) overflow.push(page);
   }
   $('#open-settings-modal').click();
-  await waitFor(() => !$('#settings-modal').hidden);
+  await waitFor(() => shown($('#settings-modal')));
   $('#settings-tab-account').click();
-  await waitFor(() => !$('#settings-pane-account').hidden);
+  await waitFor(() => shown($('#settings-pane-account')));
   if (document.documentElement.scrollWidth > window.innerWidth + 1) overflow.push('settings-modal');
   $('#close-settings-modal').click();
-  await waitFor(() => $('#settings-modal').hidden);
+  await waitFor(() => !shown($('#settings-modal')));
   return { width: window.innerWidth, overflow };
 }`;
 

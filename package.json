@@ -4,11 +4,23 @@
   "private": true,
   "type": "module",
   "description": "面向一人公司的内容运营工作台，本地流程验证版",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
+    "dev": "vite",
+    "build": "vite build",
     "start": "node server.mjs --open",
     "serve": "node server.mjs",
     "test": "node --test",
     "ui-check": "node evaluation/ui-check.mjs"
+  },
+  "dependencies": {
+    "naive-ui": "^2.45.3",
+    "vue": "^3.5.46"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "vite": "^8.4.1"
   }
 }

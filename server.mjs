@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -16,9 +16,18 @@ const PUBLIC_FILES = new Map([
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/ai-connection.js', ['ai-connection.js', 'text/javascript; charset=utf-8']],
   ['/connect.html', ['connect.html', 'text/html; charset=utf-8']],
   ['/connect.js', ['connect.js', 'text/javascript; charset=utf-8']],
 ]);
+const ASSET_MIME_TYPES = {
+  js: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  woff2: 'font/woff2',
+  woff: 'font/woff',
+};
 
 function save(file, state) {
   mkdirSync(dirname(file), { recursive: true });
@@ -327,6 +336,25 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
         save(dataFile, updated);
         state = updated;
         return json(res, 200, state);
+      }
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+        const distHtml = join(ROOT, 'dist', 'index.html');
+        if (existsSync(distHtml)) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          return res.end(readFileSync(distHtml));
+        }
+      }
+      const assetMatch = url.pathname.match(/^\/assets\/([a-zA-Z0-9._-]+\.(?:js|css|svg|png|woff2?))$/);
+      if (req.method === 'GET' && assetMatch && !assetMatch[1].includes('..')) {
+        const assetsDir = join(ROOT, 'dist', 'assets');
+        const target = resolve(assetsDir, assetMatch[1]);
+        if (!target.startsWith(assetsDir + sep)) throw new InputError('未找到页面或接口。', 404);
+        let content;
+        try { content = readFileSync(target); }
+        catch (error) { if (error.code === 'ENOENT') throw new InputError('页面资源文件尚未准备好。', 404); throw error; }
+        const ext = assetMatch[1].split('.').pop();
+        res.writeHead(200, { 'Content-Type': ASSET_MIME_TYPES[ext] || 'application/octet-stream' });
+        return res.end(content);
       }
       if (req.method === 'GET' && PUBLIC_FILES.has(url.pathname)) {
         const [name, type] = PUBLIC_FILES.get(url.pathname);
