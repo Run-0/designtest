@@ -51,6 +51,9 @@ class Cdp {
         else done(message.result);
         return;
       }
+      if (message.method === 'Page.javascriptDialogOpening') {
+        this.send('Page.handleJavaScriptDialog', { accept: true }, message.sessionId).catch(() => {});
+      }
       if (message.method === 'Runtime.exceptionThrown') {
         this.consoleErrors.push(message.params.exceptionDetails?.text ?? '页面异常');
       }
@@ -106,49 +109,75 @@ const PAGE_SCRIPT = String.raw`async () => {
   const go = async page => { $('[data-page="' + page + '"]').click(); await waitFor(() => !$('#page-' + page).hidden, '页面未切换：' + page); };
 
   await step('AI 未配置时按钮禁用并给出原因', async () => {
+    await go('planning');
+    $('#open-settings-modal').click();
+    await waitFor(() => !$('#settings-modal').hidden, '设置弹窗未打开');
+    $('#settings-tab-ai').click();
+    await waitFor(() => !$('#settings-pane-ai').hidden && !$('#connection-message').textContent.includes('正在读取'), 'AI 连接状态未加载');
+    const msg = $('#connection-message').textContent.slice(0, 60);
+    $('#close-settings-modal').click();
+    await waitFor(() => $('#settings-modal').hidden, '设置弹窗未关闭');
     await go('studio');
-    await waitFor(() => $('#mode-badge').textContent.length > 0, '状态未加载');
     if (!$('#ai-draft').disabled) throw new Error('AI 按钮应禁用');
-    return $('#connection-message').textContent.slice(0, 60);
+    return msg;
   });
 
-  await step('添加参考资料', async () => {
+  await step('文档拖拽导入（.md）与手动补充参考资料', async () => {
     await go('sources');
+    $('[data-source-tab="text"]').click();
+    await waitFor(() => !$('#source-tab-text').hidden, '新建文字资料页签未打开');
+    const file = new File(['# 拖拽导入文档标题\n\n这是浏览器回归脚本拖拽导入的 Markdown 正文内容。'], 'notes.md', { type: 'text/markdown' });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: dt }));
+    await waitFor(() => $('#source-text-title').value === '拖拽导入文档标题' && $('#source-text-content').value.includes('Markdown 正文内容'), '拖拽文档导入未回填标题或正文');
     set('#source-form [name="title"]', '浏览器回归测试资料');
     set('#source-form [name="content"]', '这是浏览器回归脚本写入的合成资料，仅用于验证流程：先把待办分成必须完成、可以推进、暂缓处理三类，再为每项写下一步动作。');
     $('#source-form').requestSubmit();
     await waitIdle();
-    await waitFor(() => document.querySelectorAll('.source-card').length === 2, '资料未出现');
+    await waitFor(() => !$('#source-tab-all').hidden && document.querySelectorAll('.source-card').length === 2, '资料未出现');
   });
 
-  await step('导入短视频口播字幕并验证分类标签', async () => {
-    document.querySelector('.source-type-tab[data-source-type="video_transcript"]').click();
-    if ($('#subtitle-upload-box').hidden) throw new Error('字幕上传区未展示');
-    set('#source-form [name="title"]', '短视频口播：如何高效专注两小时');
-    set('#source-form [name="content"]', '很多人以为专注靠毅力，其实只要做好两件事：第一清空桌面，第二把手机关静音放进抽屉。');
-    $('#source-form').requestSubmit();
+  await step('导入短视频口播字幕并验证知识库精简页签', async () => {
+    if ($('[data-source-tab="interview"]')) throw new Error('知识库不应再展示 30 秒录实测页签');
+    if ($('[data-source-filter="field_note"]')) throw new Error('知识库不应再展示个人实测筛选胶囊');
+    $('[data-source-tab="subtitle"]').click();
+    await waitFor(() => !$('#source-tab-subtitle').hidden, '导入视频字幕页签未打开');
+    set('#subtitle-form [name="title"]', '短视频口播：如何高效专注两小时');
+    set('#subtitle-form [name="content"]', '很多人以为专注靠毅力，其实只要做好两件事：第一清空桌面，第二把手机关静音放进抽屉。');
+    $('#subtitle-form').requestSubmit();
     await waitIdle();
-    await waitFor(() => document.querySelectorAll('.source-card').length === 3, '短视频资料未出现');
-    const badge = document.querySelector('.source-tag.tag-video');
-    if (!badge || !badge.textContent.includes('短视频台词')) throw new Error('短视频台词标签未正确渲染');
+    await waitFor(() => !$('#source-tab-all').hidden && document.querySelectorAll('.source-card').length === 3, '短视频资料未出现');
+    const badge = document.querySelector('.pill-video');
+    if (!badge || !badge.textContent.includes('视频字幕')) throw new Error('视频字幕标签未正确渲染');
   });
 
-  await step('创建计划并生成模板草稿', async () => {
+  await step('创建计划、删除多余选题并进入创作空间', async () => {
     await go('planning');
-    set('#plan-count', '1');
+    set('#plan-count', '2');
     $('#plan-form').requestSubmit();
     await waitIdle();
-    await waitFor(() => document.querySelectorAll('.content-card').length === 1, '计划未创建');
-    document.querySelector('.content-card').click();
+    await waitFor(() => document.querySelectorAll('#content-list .list-row').length === 2, '计划未创建');
+    if ($('#content-list').textContent.includes('预计')) throw new Error('待写选题仍展示预计耗时标签');
+    document.querySelector('.delete-topic-btn').click();
+    await waitIdle();
+    await waitFor(() => document.querySelectorAll('#content-list .list-row').length === 1, '删除选题按钮未能删掉选题');
+    document.querySelector('#content-list .list-row').click();
     await waitFor(() => !$('#page-studio').hidden, '点击计划后未进入创作空间');
+    if ($('[data-studio-tab="interview"]')) throw new Error('创作空间不应再展示 30 秒录实测页签');
     $('#generate-draft').click();
     await waitIdle();
     if (!($('#editor-body').value || '').includes('模板草稿')) throw new Error('模板草稿未生成');
     if (!$('#generate-draft').disabled) throw new Error('已有正文时模板按钮应禁用');
   });
 
-  await step('编辑、检查并人工确认', async () => {
+  await step('编辑、检查并送入待发布（内嵌页签）', async () => {
     set('#editor-body', '这是浏览器回归脚本写入的完整正文，不是真实发布内容。把一周任务分为必须完成、可以推进、暂缓处理三类，再为每一项写下下一步动作。周末检查实际完成情况，并根据记录调整安排。本段仅用于验证编辑、检查、人工确认与发布登记流程，不声称已经验证效率收益。');
+    $('#save-draft').click();
+    await waitIdle();
+    $('[data-studio-tab="check"]').click();
+    await waitFor(() => !$('#studio-tab-check').hidden, '核验与确认页签未打开');
+    if (!$('#ai-verify-toggle') || !$('#ai-verify-toggle').disabled) throw new Error('AI 未配置时对照核查开关应禁用');
     $('#review-draft').click();
     await waitIdle();
     await waitFor(() => $('#review-results .check-list') !== null, '检查结果未出现');
@@ -157,29 +186,19 @@ const PAGE_SCRIPT = String.raw`async () => {
     if ($('#approve-draft').disabled) throw new Error('勾选后仍不能确认');
     $('#approve-form').requestSubmit();
     await waitIdle();
-    await waitFor(() => $('#editor-status').textContent.includes('待发布'), '未进入待发布');
+    await waitFor(() => !$('#go-publish-btn').hidden, '确认后未出现前往待发布按钮');
   });
 
-  await step('生成小红书 3:4 图文卡片并切换排版与主题', async () => {
-    $('#preview-card-btn').click();
-    await waitFor(() => !$('#card-generator-modal').hidden, '卡片生成弹窗未显示');
-    if (!$('#card-title-text').textContent) throw new Error('卡片标题未渲染');
-    set('#card-extract-mode', 'zen_quote');
-    await waitFor(() => document.querySelector('.card-quote-box') !== null, '金句模式未渲染');
-    document.querySelector('#card-theme-options [data-theme="theme-sage"]').click();
-    if (!$('#card-preview-viewport').classList.contains('theme-sage')) throw new Error('主题未切换为青竹');
-    $('#card-gen-close').click();
-    await waitFor(() => $('#card-generator-modal').hidden, '弹窗未关闭');
-  });
-
-  await step('登记发布网址并录入数据', async () => {
+  await step('登记发布网址并验证创作空间不再残留已发布文章', async () => {
     await go('publish');
     await waitFor(() => document.querySelector('.publish-register-bar input') !== null, '待发布登记表单未出现');
     set('.publish-register-bar input', 'https://example.com/browser-regression-not-a-real-post');
     $('.publish-register-bar button[type="submit"]').click();
     await waitIdle();
-    await waitFor(() => document.querySelectorAll('.publish-history-row').length > 0, '未进入已发布历史');
+    await go('studio');
+    await waitFor(() => !$('#editor-empty').hidden && $('#editor-content').hidden, '已发布内容仍停留在创作空间中');
     await go('report');
+    await waitFor(() => document.querySelectorAll('.publish-history-row').length > 0, '数据复盘未显示已发布历史');
     await waitFor(() => $('#metrics-item').options.length > 0, '复盘下拉未加载');
     set('#metrics-form [name="views"]', '100');
     set('#metrics-form [name="likes"]', '15');
@@ -188,14 +207,20 @@ const PAGE_SCRIPT = String.raw`async () => {
     $('#metrics-form').requestSubmit();
     await waitIdle();
     await waitFor(() => $('#report-rows').textContent.includes('20%'), '互动率未显示 20%');
+    document.querySelector('.publish-history-row').click();
+    await waitFor(() => !$('#page-studio').hidden && !$('#studio-readonly-banner').hidden, '从已发布列表点击未能以只读模式打开');
   });
 
-  await step('侧边栏底部设置与账号弹窗检查', async () => {
+  await step('侧边栏折叠与设置弹窗检查', async () => {
+    $('#toggle-sidebar-btn').click();
+    if (!$('#sidebar').classList.contains('is-collapsed')) throw new Error('侧边栏未能收起');
+    $('#toggle-sidebar-btn').click();
+    if ($('#sidebar').classList.contains('is-collapsed')) throw new Error('侧边栏未能重新展开');
     $('#open-settings-modal').click();
     await waitFor(() => !$('#settings-modal').hidden, '设置弹窗未打开');
     $('#settings-tab-account').click();
-    await waitFor(() => !$('#settings-pane-account').hidden, '登录与账号面板未打开');
-    if (!$('#account-display-role').textContent.includes('本地单机模式')) throw new Error('创作者身份卡片未渲染');
+    await waitFor(() => !$('#settings-pane-account').hidden, '工作区与备份面板未打开');
+    if (!$('#account-display-role').textContent.includes('本地单机模式')) throw new Error('本地模式说明未渲染');
     $('#close-settings-modal').click();
     await waitFor(() => $('#settings-modal').hidden, '设置弹窗未关闭');
   });
@@ -214,7 +239,7 @@ const NARROW_SCRIPT = String.raw`async () => {
     observer.observe(document.body, { subtree: true, attributes: true });
   });
   const overflow = [];
-  for (const page of ['overview', 'planning', 'studio', 'publish', 'sources', 'report']) {
+  for (const page of ['planning', 'idea', 'studio', 'sources', 'publish', 'report']) {
     $('[data-page="' + page + '"]').click();
     await waitFor(() => !$('#page-' + page).hidden);
     if (document.documentElement.scrollWidth > window.innerWidth + 1) overflow.push(page);

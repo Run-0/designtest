@@ -150,12 +150,29 @@ function review(state, item) {
   const builtin = item.sourceIds.some(sourceId => state.sources.find(source => source.id === sourceId)?.kind === 'builtin');
   if (builtin) checks.push({ level: 'warning', message: '引用了内置演示资料，不是外部权威证据；正式发布前请替换或自行验证。' });
   if (!checks.some(check => check.level === 'blocker')) checks.push({ level: 'pass', message: '基础完整性检查通过；不代表事实、版权或平台审核通过。' });
+  const normalizeText = value => String(value || '').replace(/\s+/g, '');
+  const citations = Array.isArray(item.ai?.citations) ? item.ai.citations : [];
+  if (citations.length) {
+    const refPool = item.sourceIds.length ? state.sources.filter(s => item.sourceIds.includes(s.id)) : state.sources;
+    const haystack = normalizeText(refPool.map(s => `${s.title}${s.content}`).join(''));
+    const mismatched = citations.filter(c => {
+      const q = normalizeText(c?.quote);
+      return q.length >= 2 && !haystack.includes(q);
+    });
+    if (mismatched.length) {
+      const sample = String(mismatched[0].quote || '').slice(0, 24);
+      checks.push({ level: 'warning', message: `引用原文核对异常：有 ${mismatched.length} 条引文（如“${sample}”）未能在关联资料原文中找到精确原句，请发布前手工比对核实。` });
+    } else {
+      checks.push({ level: 'pass', message: '本地引用原文核对通过：AI 列出的引文摘录均存在于知识库原文中。' });
+    }
+  }
   for (const caution of item.ai?.cautions ?? []) checks.push({ level: 'warning', message: caution });
   const bodyPoints = Array.from(item.body).length;
+  const conciseMode = /极简|短卡|每日一题/.test(`${state.profile.positioning}\n${state.profile.tone}`);
   if (item.ai) {
-    if (bodyPoints < 300) {
+    if (!conciseMode && bodyPoints < 300) {
       checks.push({ level: 'warning', message: `当前 AI 草稿正文为 ${bodyPoints} 个字符（按码点计），严重短于本次起草目标 400—650 字，缺少充分的步骤展开，请人工补充。` });
-    } else if (bodyPoints < 400) {
+    } else if (!conciseMode && bodyPoints < 400) {
       checks.push({ level: 'warning', message: `当前 AI 草稿正文为 ${bodyPoints} 个字符（按码点计），略低于本次起草目标 400—650 字，建议补充具体操作细节或使用注意。` });
     } else if (bodyPoints > 650) {
       checks.push({ level: 'warning', message: `当前 AI 草稿正文为 ${bodyPoints} 个字符（按码点计），超出本次起草目标 400—650 字，建议精简冗余表述。` });
@@ -195,7 +212,8 @@ export function mutate(original, method, path, body = {}) {
       createdAt: now()
     };
     state.sources.push(source);
-    const label = sourceType === 'video_transcript' ? '短视频台词' : (sourceType === 'manual_post' ? '历史笔记' : '资料');
+    const typeLabels = { video_transcript: '短视频台词', manual_post: '历史笔记' };
+    const label = typeLabels[sourceType] || '资料';
     event(state, 'source', `已保存${label}「${source.title}」。链接仅作来源记录，不会自动抓取。`);
   } else {
     const sourceMatch = path.match(/^\/api\/sources\/([^/]+)$/);

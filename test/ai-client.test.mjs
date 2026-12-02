@@ -339,3 +339,20 @@ test('安全回归：余额 null、空串或布尔值不应当作已核验金额
   }
   assert.deepEqual(accepted, [], 'Number 强制转换把未知充值额当成零、把布尔赠送额当成一元');
 });
+
+test('只读账户余额探测：解析可用总余额且不改动本地预算账本', async t => {
+  const f = fixture(t);
+  await f.install();
+  f.balance = {
+    is_available: true,
+    balance_infos: [{ currency: 'CNY', total_balance: '0.97', granted_balance: '0.00', topped_up_balance: '0.97' }],
+  };
+  const before = f.client.status().budget;
+  const result = await f.client.probeBalance();
+  assert.equal(result.checked, true);
+  assert.equal(result.available, true);
+  assert.equal(result.totalCny, 0.97);
+  assert.equal(result.grantedCny, 0);
+  assert.equal(result.toppedUpCny, 0.97);
+  assert.deepEqual(f.client.status().budget, before);
+});

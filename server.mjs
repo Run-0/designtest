@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createInitialState, mutate, report, calculateTimeBudget, InputError } from './domain.mjs';
 import { createAiClient, describeAiAvailability } from './ai-client.mjs';
-import { generateAiDraft, generateAiPlan, evaluateInspiration } from './ai-workflow.mjs';
+import { generateAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources } from './ai-workflow.mjs';
+import { extractDocumentSource } from './document-importer.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 192 * 1024;
@@ -98,7 +99,7 @@ function json(res, status, value, extraHeaders = {}) {
   res.end(JSON.stringify(value));
 }
 
-async function bodyOf(req) {
+async function bodyOf(req, maxBytes = MAX_BODY) {
   const mediaType = (req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
   if (mediaType !== 'application/json') {
     throw new InputError('写入请求须使用 application/json。', 415);
@@ -107,7 +108,7 @@ async function bodyOf(req) {
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new InputError('提交内容过大，请精简参考资料。', 413);
+    if (size > maxBytes) throw new InputError('提交内容过大，请精简参考资料。', 413);
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); }
@@ -146,6 +147,17 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
       if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, state);
       if (req.method === 'GET' && url.pathname === '/api/report') return json(res, 200, report(state));
       if (req.method === 'GET' && url.pathname === '/api/connection/status') return json(res, 200, connectionStatus());
+      if (req.method === 'GET' && url.pathname === '/api/connection/balance') {
+        if (!ai?.probeBalance) {
+          return json(res, 200, { supported: false, checked: false, message: '当前服务未开启远端账户余额查询。' });
+        }
+        try {
+          return json(res, 200, await ai.probeBalance());
+        } catch (error) {
+          const message = error instanceof InputError ? error.message : '远端账户余额查询失败，请检查网络连接。';
+          return json(res, 200, { supported: true, checked: false, message });
+        }
+      }
       if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, mode: 'template', modelConnected: connectionStatus().configured, platformConnected: false });
       if (req.method === 'GET' && url.pathname === '/api/export') {
         return json(res, 200, state, { 'Content-Disposition': `attachment; filename="solo-workspace-${new Date().toISOString().slice(0, 10)}.json"` });
@@ -167,6 +179,11 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
           const result = await evaluateInspiration(ai, structuredClone(state), { idea: input.idea });
           return json(res, 200, result);
         } finally { aiOperation = false; }
+      }
+      if (req.method === 'POST' && url.pathname === '/api/sources/import-file') {
+        const input = await bodyOf(req, 3 * 1024 * 1024);
+        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('文件导入请求格式错误。');
+        return json(res, 200, extractDocumentSource({ fileName: input.fileName, base64: input.base64 }));
       }
       if (req.method === 'POST' && url.pathname === '/api/plan/ai-suggest') {
         await bodyOf(req);
@@ -217,6 +234,81 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
           return json(res, 200, state);
         } finally { aiOperation = false; }
       }
+      const reviewMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/review$/);
+      if (req.method === 'POST' && reviewMatch) {
+        const input = await bodyOf(req);
+        if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'aiVerify')) {
+          throw new InputError('检查请求参数无效。');
+        }
+        if (input.aiVerify !== undefined && typeof input.aiVerify !== 'boolean') {
+          throw new InputError('aiVerify 参数必须是布尔值。');
+        }
+        const aiVerify = input.aiVerify === true;
+        if (!aiVerify) {
+          const updated = mutate(state, 'POST', `/api/items/${reviewMatch[1]}/review`, {});
+          save(dataFile, updated);
+          state = updated;
+          return json(res, 200, state);
+        }
+
+        if (!ai) throw new InputError('隔离测试服务未配置模型客户端。');
+        const availability = connectionStatus().availability;
+        if (!availability.canGenerateDraft) {
+          throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
+        }
+        const item = state.items.find(entry => entry.id === reviewMatch[1]);
+        if (!item) throw new InputError('内容不存在。', 404);
+        if (item.status === 'published') throw new InputError('已发布内容不可重新审核。');
+
+        const localFirst = mutate(state, 'POST', `/api/items/${item.id}/review`, {});
+        const localReviewed = localFirst.items.find(entry => entry.id === item.id);
+        if (localReviewed.review.checks.some(c => c.level === 'blocker')) {
+          localReviewed.review.checks.push({ level: 'warning', message: '由于存在待修复的本地阻断项，本次未发起 AI 对照核查（未产生费用）。' });
+          save(dataFile, localFirst);
+          state = localFirst;
+          return json(res, 200, state);
+        }
+
+        const originalRevision = item.revision;
+        const originalSources = JSON.stringify(state.sources);
+        const originalProfile = JSON.stringify(state.profile);
+        aiOperation = true;
+        try {
+          const verifyResult = await verifyDraftAgainstSources(ai, structuredClone(state), structuredClone(item));
+          const current = state.items.find(entry => entry.id === item.id);
+          if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(state.sources) !== originalSources || JSON.stringify(state.profile) !== originalProfile) {
+            throw new InputError('核查期间内容或资料已变化，为保护你的修改，未写入核查结果；本次模型请求已发生。', 409);
+          }
+          const updated = mutate(state, 'POST', `/api/items/${item.id}/review`, {});
+          const reviewed = updated.items.find(entry => entry.id === item.id);
+          if (verifyResult.skipped) {
+            reviewed.review.checks.push({ level: 'warning', message: verifyResult.reason });
+          } else {
+            reviewed.review.checks = reviewed.review.checks.filter(c => !c.message.includes('未调用 AI 核查'));
+            reviewed.review.checks.push({
+              level: verifyResult.verdict === 'pass' ? 'pass' : 'warning',
+              message: `[AI 对照核查·结论] ${verifyResult.summary}`,
+            });
+            for (const f of verifyResult.findings) {
+              reviewed.review.checks.push({ level: f.level, message: `[AI 对照核查] ${f.message}` });
+            }
+            reviewed.review.checks.push({
+              level: 'warning',
+              message: '已完成本地规则检查 + AI 对照资料核查（1 次模型请求）；AI 意见仅供参考，仍须由人工最终核实确认。',
+            });
+            updated.events.unshift({
+              id: randomUUID(),
+              type: 'review',
+              message: `「${item.title}」已完成本地规则 + AI 资料对照核查（结论：${verifyResult.verdict === 'pass' ? '未见明显偏离' : '发现待核实疑点'}）。`,
+              createdAt: new Date().toISOString(),
+            });
+            updated.events = updated.events.slice(0, 300);
+          }
+          save(dataFile, updated);
+          state = updated;
+          return json(res, 200, state);
+        } finally { aiOperation = false; }
+      }
       if (['POST', 'PATCH', 'DELETE'].includes(req.method) && url.pathname.startsWith('/api/')) {
         const input = await bodyOf(req);
         // All mutations and writes are synchronous after body parsing. Failed transactions do not replace state.
@@ -237,7 +329,10 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
       throw new InputError('未找到页面或接口。', 404);
     } catch (error) {
       if (error instanceof InputError) {
-        return json(res, error.status, { error: error.message, ...(typeof error.code === 'string' ? { code: error.code } : {}) });
+        return json(res, error.status, {
+          error: error.message,
+          ...(typeof error.code === 'string' ? { code: error.code } : {}),
+        });
       }
       console.error('本地服务错误：', error.message);
       return json(res, 500, { error: '本地保存或读取失败，未确认成功。请检查磁盘空间与文件权限后重试。' });

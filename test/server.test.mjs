@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createApp } from '../server.mjs';
-import { createInitialState, mutate } from '../domain.mjs';
+import { createInitialState, InputError, mutate } from '../domain.mjs';
 
 async function closeServer(server) {
   if (!server.listening) return;
@@ -412,3 +412,138 @@ for (const [label, bytes] of [
     }
   });
 }
+
+test('HTTP：422 needs_materials 返回受控停止状态且不含已移除的采风问答', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-interview-http-test-'));
+  const dataFile = join(dir, 'workspace.json');
+  const aiClient = {
+    status: () => ({
+      configured: true, provider: 'DeepSeek', model: 'deepseek-flash', lastVerifiedAt: '2026-10-29T00:00:00.000Z',
+      budget: { limitCny: 1, reservedCny: 0, remainingCny: 1, attempts: 0 },
+      availability: { code: 'ready', canGenerateDraft: true, message: 'ready', checkedAt: '2026-10-29T00:00:00.000Z', priceCheckedUntil: '2026-12-16T00:00:00.000Z', remoteChecked: false },
+    }),
+    chat: async () => ({
+      message: { role: 'assistant', content: JSON.stringify({ query: '完全无关火星轨道' }) },
+      usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+      model: 'deepseek-flash', provider: 'DeepSeek', requestId: 'req-1',
+    }),
+  };
+  const server = createApp({ dataFile, aiClient });
+  t.after(async () => { await closeServer(server); await rm(dir, { recursive: true, force: true }); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  const planned = await write(server, 'POST', '/api/plan', { count: 1 });
+  const itemId = planned.json.items[0].id;
+  const res = await write(server, 'POST', `/api/items/${itemId}/ai-draft`, {});
+  assert.equal(res.status, 422);
+  assert.equal(res.json.code, 'needs_materials');
+  assert.equal(res.json.interviewQuestions, undefined);
+});
+
+test('HTTP：GET /api/connection/balance 透传实时余额探针并安全降级异常', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-balance-'));
+  const dataFile = join(dir, 'workspace.json');
+  let mode = 'ok';
+  const aiClient = {
+    status: () => ({
+      configured: true, provider: 'DeepSeek', model: 'deepseek-flash', lastVerifiedAt: '2026-12-01T00:00:00.000Z',
+      budget: { limitCny: 6, reservedCny: 2.45, remainingCny: 3.55, attempts: 49 },
+      availability: { code: 'ready', canGenerateDraft: true, message: 'ready', checkedAt: '2026-12-01T00:00:00.000Z', priceCheckedUntil: '2026-12-16T00:00:00.000Z', remoteChecked: false },
+    }),
+    probeBalance: async () => {
+      if (mode === 'fail') throw new InputError('只读探针超时');
+      return { supported: true, checked: true, available: true, currency: 'CNY', totalCny: 0.97, grantedCny: 0, toppedUpCny: 0.97, checkedAt: '2026-12-01T06:00:00.000Z' };
+    },
+  };
+  const server = createApp({ dataFile, aiClient });
+  t.after(async () => { await closeServer(server); await rm(dir, { recursive: true, force: true }); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  const okRes = await request(server, '/api/connection/balance');
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.json.checked, true);
+  assert.equal(okRes.json.totalCny, 0.97);
+
+  mode = 'fail';
+  const errRes = await request(server, '/api/connection/balance');
+  assert.equal(errRes.status, 200);
+  assert.equal(errRes.json.checked, false);
+  assert.match(errRes.json.message, /只读探针超时/);
+});
+
+test('HTTP：POST /api/sources/import-file 只读提取文本且不修改业务 state，同时保持普通接口 192 KiB 限制', async t => {
+  const f = await sandbox(t);
+  const server = await f.start();
+  const initialState = (await request(server, '/api/state')).json;
+
+  const md = Buffer.from('# 导入测试文档\n\n这是 Markdown 资料正文，保留原始段落。', 'utf8').toString('base64');
+  const okRes = await write(server, 'POST', '/api/sources/import-file', { fileName: 'sample.md', base64: md });
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.json.title, '导入测试文档');
+  assert.equal(okRes.json.content, '# 导入测试文档\n\n这是 Markdown 资料正文，保留原始段落。');
+  assert.equal(okRes.json.fileType, 'md');
+  assert.equal(okRes.json.exceedsLimit, false);
+
+  const afterState = (await request(server, '/api/state')).json;
+  assert.deepEqual(afterState.sources, initialState.sources, '文件导入预览不得越权自动写入知识库');
+
+  const pdfRes = await write(server, 'POST', '/api/sources/import-file', { fileName: 'scan.pdf', base64: md });
+  assert.equal(pdfRes.status, 400);
+  assert.match(pdfRes.json.error, /暂不支持 PDF/);
+
+  // 确认普通写入接口的 192 KiB 限制没有被放开
+  const tooLargeSource = await write(server, 'POST', '/api/sources', { title: '过大文本', content: 'A'.repeat(210 * 1024) });
+  assert.equal(tooLargeSource.status, 413);
+});
+
+test('HTTP：POST /api/items/:id/review 支持合并本地阻断与 AI 对照核查', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-review-ai-'));
+  const dataFile = join(dir, 'workspace.json');
+  let chatCalls = 0;
+  const aiClient = {
+    status: () => ({
+      configured: true, provider: 'DeepSeek', model: 'deepseek-flash', lastVerifiedAt: '2026-12-02T00:00:00.000Z',
+      budget: { limitCny: 6, reservedCny: 0, remainingCny: 6, attempts: chatCalls },
+      availability: { code: 'ready', canGenerateDraft: true, message: 'ready', checkedAt: '2026-12-02T00:00:00.000Z', priceCheckedUntil: '2026-12-16T00:00:00.000Z', remoteChecked: false },
+    }),
+    chat: async () => {
+      chatCalls += 1;
+      return {
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            verdict: 'pass',
+            summary: '正文步骤与资料完全吻合',
+            findings: [{ level: 'pass', message: '分类三步骤与演示资料一致。' }],
+          }),
+        },
+        usage: { promptTokens: 80, completionTokens: 40, totalTokens: 120 },
+        model: 'deepseek-flash', provider: 'DeepSeek', requestId: 'verify-1',
+      };
+    },
+  };
+  const server = createApp({ dataFile, aiClient });
+  t.after(async () => { await closeServer(server); await rm(dir, { recursive: true, force: true }); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  const planned = await write(server, 'POST', '/api/plan', { count: 1 });
+  const itemId = planned.json.items[0].id;
+  await write(server, 'POST', `/api/items/${itemId}/draft`, {});
+
+  // 1) 模板稿仍包含 [待补充：…] 阻断项：传 aiVerify=true 必须先被本地阻断，绝不花钱调 AI
+  const blockedRes = await write(server, 'POST', `/api/items/${itemId}/review`, { aiVerify: true });
+  assert.equal(blockedRes.status, 200);
+  assert.equal(chatCalls, 0, '存在本地阻断项时不得调用 AI 核查');
+  const blockedItem = blockedRes.json.items.find(i => i.id === itemId);
+  assert.ok(blockedItem.review.checks.some(c => c.level === 'blocker'));
+  assert.ok(blockedItem.review.checks.some(c => c.message.includes('未发起 AI 对照核查')));
+
+  // 2) 编辑完善后勾 aiVerify=true：本地检查 + AI 对照核查结果合并入同一清单
+  await write(server, 'PATCH', `/api/items/${itemId}`, { body: '把一周待办分成必须完成、可以推进、暂缓处理三类，并补上下一步动作。' });
+  const okRes = await write(server, 'POST', `/api/items/${itemId}/review`, { aiVerify: true });
+  assert.equal(okRes.status, 200);
+  assert.equal(chatCalls, 1);
+  const okItem = okRes.json.items.find(i => i.id === itemId);
+  assert.ok(okItem.review.checks.some(c => c.message.includes('[AI 对照核查·结论] 正文步骤与资料完全吻合')));
+  assert.ok(okItem.review.checks.some(c => c.message.includes('已完成本地规则检查 + AI 对照资料核查')));
+});

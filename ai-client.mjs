@@ -44,15 +44,15 @@ const LIMIT_CENTS = 100;
 const MAX_LIMIT_CENTS = 1000;
 const MAX_OUTPUT_TOKENS = 1600;
 const MAX_REQUEST_BYTES = 12000;
-// 2026-10-30 复核官方定价：deepseek-flash 峰值 2/0.04/8 元每百万 token（未命中输入/命中输入/输出），
-// 空闲为一半。按 <=12000 请求字节、<=1600 输出 token 保守预留每次 ¥0.05，且不使用收费服务端工具。
-export const PRICE_CHECKED_UNTIL = Date.parse('2026-11-06T00:00:00+08:00');
+// 2026-12-01 复核 DeepSeek 官方定价：deepseek-flash 峰值 2/0.04/8 元每百万 token（未命中输入/命中输入/输出），
+// 闲时（工作日峰谷外、周末及法定节假日）为一半（1/0.02/4 元）。按 <=12000 请求字节、<=1600 输出 token 保守预留每次 ¥0.05，且不使用收费服务端工具。
+export const PRICE_CHECKED_UNTIL = Date.parse('2026-12-16T00:00:00+08:00');
 
 // Only describes local guards. This function never probes the provider or grants new budget.
 export function describeAiAvailability({ configured, budget, paused = false, locked = false, now = Date.now() }) {
   const checkedAt = Number.isFinite(now) ? new Date(now).toISOString() : null;
   let code = 'ready';
-  let message = '本机保护允许尝试 AI 起草；未实时验证远端网络、密钥或赠送余额，实际调用仍可能失败。';
+  let message = '本机保护允许尝试 AI 起草；可在 AI 设置面板查看账户实时余额。';
   if (budget === null) {
     code = 'budget_unreadable';
     message = '无法读取可靠的测试预算，AI 已暂停。请人工核对账本，不要清零或删除；已有草稿仍可查看和编辑。';
@@ -327,5 +327,31 @@ export function createAiClient({ directory, fetchImpl = fetch, protect = value =
       if (lockHandle !== undefined) { closeSync(lockHandle); unlinkSync(lockFile); }
     }
   }
-  return { status, installKey, chat };
+  async function probeBalance() {
+    if (!configured || !existsSync(keyFile)) {
+      return { supported: currentProvider === 'DeepSeek', checked: false, message: '尚未配置可用密钥。' };
+    }
+    if (currentProvider !== 'DeepSeek') {
+      return { supported: false, checked: false, message: `${currentProvider} 暂不支持自动查询账户余额。` };
+    }
+    const raw = await readOnly('/user/balance');
+    const infos = Array.isArray(raw?.balance_infos) ? raw.balance_infos : [];
+    const info = infos.find(entry => entry?.currency === 'CNY') || infos[0] || null;
+    const parseNum = value => typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : null;
+    const grantedCny = parseNum(info?.granted_balance);
+    const toppedUpCny = parseNum(info?.topped_up_balance);
+    const parsedTotal = parseNum(info?.total_balance);
+    const totalCny = parsedTotal ?? ((grantedCny ?? 0) + (toppedUpCny ?? 0));
+    return {
+      supported: true,
+      checked: true,
+      available: raw?.is_available === true,
+      currency: typeof info?.currency === 'string' ? info.currency : 'CNY',
+      totalCny,
+      grantedCny,
+      toppedUpCny,
+      checkedAt: new Date(clock()).toISOString(),
+    };
+  }
+  return { status, installKey, chat, probeBalance };
 }

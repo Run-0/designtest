@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAiClient } from '../ai-client.mjs';
-import { generateAiDraft, generateAiPlan, selectMaterials, chunkSource, retrieveChunks } from '../ai-workflow.mjs';
+import { generateAiDraft, generateAiPlan, selectMaterials, chunkSource, retrieveChunks, reciprocalRankFusion, verifyDraftAgainstSources } from '../ai-workflow.mjs';
 
 // 全部为模拟响应与隔离目录；不调用外部模型、不读取真实数据或凭据。
 const NOW = Date.parse('2026-10-29T00:30:00+08:00');
@@ -335,4 +335,199 @@ test('generateAiDraft 拒绝格式非法的 citations 结构，不覆盖原稿',
     f.replies = [JSON.stringify(queryReply()), JSON.stringify({ ...draft(), ...variant })];
     await unchanged(f, () => assert.rejects(generateAiDraft(f.ai, f.state, f.item), /正文与引用校验/));
   }
+});
+
+test('needs_materials 受控停止清晰说明缺口且不附带采风提问结构', async t => {
+  const f = await fixture(t);
+  f.replies = [
+    JSON.stringify(queryReply('计划')),
+    JSON.stringify({
+      status: 'needs_materials',
+      reason: '缺少实际价格与版本限制依据。',
+      missing: ['免费版导出上限', '手机端适配情况'],
+      title: '', body: '', usedSourceIds: [], cautions: [],
+    }),
+  ];
+  await assert.rejects(generateAiDraft(f.ai, f.state, f.item), error => {
+    assert.equal(error.code, 'needs_materials');
+    assert.match(error.message, /免费版导出上限/);
+    assert.equal(error.interviewQuestions, undefined);
+    return true;
+  });
+
+  const emptyFix = await fixture(t);
+  emptyFix.state.sources = [];
+  await assert.rejects(generateAiDraft(emptyFix.ai, emptyFix.state, emptyFix.item), error => {
+    assert.equal(error.code, 'needs_materials');
+    assert.equal(error.interviewQuestions, undefined);
+    return true;
+  });
+});
+
+test('generateAiPlan：已发布内容带指标时向规划传入 recentPerformance，无数据时不附加', async t => {
+  const fNoData = await fixture(t);
+  fNoData.replies = [JSON.stringify({
+    status: 'plan', reason: '无历史反馈',
+    candidates: [{ title: '无数据选题', angle: '常规方法', reason: '契合预算', estimatedMinutes: 40, sourceIds: ['a'] }],
+  })];
+  await generateAiPlan(fNoData.ai, fNoData.state, { remainingMinutes: 120 });
+  const reqNoData = JSON.parse(fNoData.chats[0].messages[1].content);
+  assert.equal(reqNoData.recentPerformance, undefined);
+
+  const fWithData = await fixture(t);
+  fWithData.state.items.push({
+    id: 'pub-1',
+    title: '高互动工具实测笔记',
+    angle: '实操对比',
+    reason: '回应痛点',
+    estimatedMinutes: 40,
+    status: 'published',
+    body: '正文',
+    sourceIds: ['a'],
+    revision: 1,
+    review: null,
+    publishedUrl: 'https://example.com/1',
+    publishedAt: '2026-10-28T10:00:00Z',
+    metrics: { views: 200, likes: 30, comments: 10, saves: 20, recordedAt: '2026-10-28T12:00:00Z' },
+  });
+  fWithData.replies = [JSON.stringify({
+    status: 'plan', reason: '参考近期互动反馈延伸',
+    candidates: [{ title: '基于反馈的延续选题', angle: '深化实测', reason: '上一条互动率较高', estimatedMinutes: 40, sourceIds: ['a'] }],
+  })];
+  await generateAiPlan(fWithData.ai, fWithData.state, { remainingMinutes: 120 });
+  const reqWithData = JSON.parse(fWithData.chats[0].messages[1].content);
+  assert.equal(reqWithData.recentPerformance.measuredCount, 1);
+  assert.equal(reqWithData.recentPerformance.bestTitle, '高互动工具实测笔记');
+  assert.equal(reqWithData.recentPerformance.topRows[0].interactions, 60);
+});
+
+test('generateAiPlan：资料超过 5 份时优先覆盖未使用资料并控制在请求字节上限内', async t => {
+  const f = await fixture(t);
+  f.state.sources = Array.from({ length: 15 }, (_, idx) => ({
+    id: `src-${idx + 1}`,
+    title: `资料标题 ${idx + 1}`,
+    content: `这是第 ${idx + 1} 份资料的正文详情：`.repeat(15),
+    kind: 'user',
+  }));
+  f.state.items.push({
+    id: 'used-item-1',
+    title: '已完成选题',
+    angle: '角度',
+    reason: '理由',
+    estimatedMinutes: 40,
+    status: 'draft',
+    body: '草稿',
+    sourceIds: ['src-1', 'src-2'],
+    revision: 1,
+    review: null,
+    publishedUrl: null,
+    publishedAt: null,
+    metrics: null,
+    archived: false,
+  });
+  f.replies = [JSON.stringify({
+    status: 'plan',
+    reason: '优先选择未使用资料',
+    candidates: [{ title: '新选题三', angle: '基于未用资料展开', reason: '扩展覆盖面', estimatedMinutes: 40, sourceIds: ['src-3'] }],
+  })];
+
+  await generateAiPlan(f.ai, f.state, { remainingMinutes: 120 });
+  const req = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(req.availableMaterials.length, 15);
+  assert.ok(req.availableMaterials.slice(0, 13).every(m => m.id !== 'src-1' && m.id !== 'src-2'), '未使用过的资料应优先排在前面');
+  assert.match(req.output, /严禁凭空编造或错用与资料不一致的编号/);
+  assert.ok(Buffer.byteLength(JSON.stringify(f.chats[0].messages), 'utf8') < 11000, '总消息体积必须安全低于 12000 字节上限');
+});
+
+test('结构感知 + 父子块回捞：大文档分段注入上级标题且连带相邻答案不被截丢', () => {
+  const doc = {
+    id: 'big-doc',
+    title: '考研积分合集笔记',
+    kind: 'user',
+    content: [
+      '# 第一题：根式换元法',
+      '令 t 等于根号下 1 加 x，通过变量替换把无理根式变成简单有理多项式积分。'.repeat(2),
+      '最终结果：(4 - 2√2) / 3。',
+      '',
+      '## 第二题：分部积分技巧',
+      '遇到对数函数与幂函数相乘时，可优先使用分部积分法将幂函数凑入微分并把常数调成约分形式，分部积分法还能避免多余计算。'.repeat(2),
+      '补充结论：1/4。',
+    ].join('\n'),
+  };
+
+  const chunks = chunkSource(doc, { chunkSize: 100, overlap: 20, parentSize: 450 });
+  assert.ok(chunks.some(c => c.text.includes('[章节：第二题：分部积分技巧]') || c.heading === '第二题：分部积分技巧'), '子切片必须继承所在章节标题');
+
+  const topHits = retrieveChunks([doc], '分部积分', { topK: 2, chunkSize: 100, overlap: 20, parentSize: 450, expandParent: true });
+  assert.ok(topHits[0].text.includes('补充结论：1/4'), 'Small-to-Big 回捞父块必须排第一且完整带上紧跟其后的答案结论');
+  assert.equal(new Set(topHits.map(h => h.parentId)).size, topHits.length, '同一父块不得重复返回');
+
+  const multiChildHits = retrieveChunks([doc], '分部', { topK: 4, chunkSize: 100, overlap: 20, parentSize: 450, expandParent: true });
+  assert.equal(multiChildHits.length, 1, '同一父块下多个子切片同时命中时，只应回捞一次完整父块');
+
+  const selected = selectMaterials([doc], '根式换元');
+  assert.equal(selected.length, 1);
+  assert.ok(selected[0].excerpt.includes('(4 - 2√2) / 3'), '块级连带挑句不得丢掉不含检索词的答案行');
+});
+
+test('BM25 IDF 加权 + Step1 同义词扩展 + RRF 融合：稀缺词优先、同义词不漏召', async t => {
+  const sources = freeze([
+    { id: 'common', title: '常见复习清单', kind: 'user', content: '方法 方法 方法 方法 方法，通用总结。' },
+    { id: 'rare', title: '点火专题', kind: 'user', content: '本篇介绍三角高次幂定积分，其中华里士公式只需按偶奇幂递推一遍方法。' },
+  ]);
+  const ranked = retrieveChunks(sources, '华里士 方法', { topK: 2 });
+  assert.equal(ranked[0].sourceId, 'rare', 'BM25 IDF 必须让稀缺关键词「华里士」压倒重复废词「方法」');
+
+  const fused = reciprocalRankFusion([
+    [{ chunkId: 'a#c0', text: 'A' }, { chunkId: 'b#c0', text: 'B' }],
+    [{ chunkId: 'b#c0', text: 'B' }, { chunkId: 'c#c0', text: 'C' }],
+  ]);
+  assert.equal(fused[0].chunkId, 'b#c0', 'RRF 融合应把两路同时靠前命中的片段排第一');
+
+  // Step 1 同义词扩展测试：资料里只写「凑微分」，模型提问「第一类换元」+ 扩展「凑微分」
+  const f = await fixture(t);
+  f.state.sources = [
+    { id: 'm1', title: '积分方法一', content: '使用凑微分技巧处理指数分式，直接变成基本公式即可出答案。', kind: 'user' },
+  ];
+  f.replies = [
+    JSON.stringify({ query: '第一类换元', queries: ['第一类换元', '凑微分'] }),
+    JSON.stringify({ ...draft(), usedSourceIds: ['m1'] }),
+  ];
+  const output = await unchanged(f, () => generateAiDraft(f.ai, f.state, f.item));
+  assert.deepEqual(output.sourceIds, ['m1']);
+  assert.match(output.ai.toolTrace[0].summary, /第一类换元 \/ 凑微分/);
+});
+
+test('verifyDraftAgainstSources：核对草稿与资料一致性，缺料时免费跳过、错误 JSON 安全拒绝', async t => {
+  const f = await fixture(t);
+  f.item.sourceIds = ['a'];
+  f.item.body = '这是对比待办清单的正文，先列待办再写下一步。';
+  f.replies = [JSON.stringify({
+    verdict: 'issues_found',
+    summary: '发现 1 处数字未在资料中出现',
+    findings: [
+      { level: 'pass', message: '先列待办再写下一步与甲资料一致。' },
+      { level: 'warning', message: '未说明资料依据范围。' },
+    ],
+  })];
+
+  const ok = await unchanged(f, () => verifyDraftAgainstSources(f.ai, f.state, f.item));
+  assert.equal(ok.skipped, false);
+  assert.equal(ok.verdict, 'issues_found');
+  assert.equal(ok.findings.length, 2);
+  assert.equal(f.chats.length, 1);
+
+  // 无参考资料时跳过且不花费预算
+  const emptyFix = await fixture(t);
+  emptyFix.state.sources = [];
+  emptyFix.item.sourceIds = [];
+  const skipped = await verifyDraftAgainstSources(emptyFix.ai, emptyFix.state, emptyFix.item);
+  assert.equal(skipped.skipped, true);
+  assert.equal(emptyFix.chats.length, 0);
+
+  // 模型返回非法 JSON 时拒绝且不修改状态
+  const badFix = await fixture(t);
+  badFix.item.sourceIds = ['a'];
+  badFix.replies = ['{"verdict":"pass"'];
+  await unchanged(badFix, () => assert.rejects(verifyDraftAgainstSources(badFix.ai, badFix.state, badFix.item), /有效 JSON/));
 });

@@ -280,6 +280,13 @@ test('参考资料：支持指定素材类型（video_transcript / manual_post /
     sourceType: 'invalid_type',
   });
   assert.equal(fallback.sources.at(-1).sourceType, 'text');
+
+  const fieldNoteRejectedAsDefault = apply(state, 'POST', '/api/sources', {
+    title: '已移除类型回退',
+    content: 'field_note 不再作为受支持分类，回退为默认 text',
+    sourceType: 'field_note',
+  });
+  assert.equal(fieldNoteRejectedAsDefault.sources.at(-1).sourceType, 'text');
 });
 
 test('参考资料：拒绝缺失、错误类型、空字符、过长和危险 URL', () => {
@@ -706,4 +713,42 @@ test('选题删除：未发布选题可删除并释放工时预算，已发布�
   state = mutate(state, 'POST', `/api/items/${item2.id}/approve`);
   state = mutate(state, 'POST', `/api/items/${item2.id}/publish`, { url: 'https://xiaohongshu.com/discovery/item/12345' });
   assert.throws(() => mutate(state, 'DELETE', `/api/items/${item2.id}`), { status: 400 });
+});
+
+test('规则检查升级：逐字核验 AI 引文真伪，并在极简短卡人设下免除 400-650 字误报', () => {
+  let state = createInitialState();
+  state.sources.push({
+    id: 'real-src',
+    title: '积分题 01',
+    content: '计算定积分 ∫₀¹ x/√(1+x) dx。令 t = √(1+x)，最终答案为 (4-2√2)/3。',
+    kind: 'user',
+    url: '',
+    createdAt: new Date().toISOString(),
+  });
+  state = mutate(state, 'POST', '/api/profile', {
+    positioning: '极简短卡结构：只给原题、简单思路、答案',
+    tone: '极简克制',
+  });
+  state = mutate(state, 'POST', '/api/plan', {
+    items: [{ title: '根式换元', angle: '换元', reason: '高频', estimatedMinutes: 30, sourceIds: ['real-src'] }],
+  });
+  const id = state.items[0].id;
+  state = mutate(state, 'PATCH', `/api/items/${id}`, {
+    body: '【原题】∫₀¹ x/√(1+x) dx\n【思路】令 t=√(1+x)\n【答案】(4-2√2)/3。',
+  });
+  // 1) 引文真实存在：通过原文核对且短卡下不提示 400—650 字数不足
+  state.items[0].ai = {
+    cautions: [],
+    citations: [{ ref: 1, sourceTitle: '积分题 01', quote: '最终答案为 (4-2√2)/3' }],
+  };
+  let checked = mutate(state, 'POST', `/api/items/${id}/review`);
+  let checks = checked.items[0].review.checks;
+  assert.ok(checks.some(c => c.level === 'pass' && c.message.includes('本地引用原文核对通过')));
+  assert.ok(!checks.some(c => c.message.includes('400—650')), '极简短卡定位下不应误报 400—650 字短稿警告');
+
+  // 2) 引文被 AI 篡改/编造：提示引用原文核对异常
+  checked.items[0].ai.citations = [{ ref: 1, sourceTitle: '积分题 01', quote: '完全虚构的不存在结论 π/8' }];
+  checked = mutate(checked, 'POST', `/api/items/${id}/review`);
+  checks = checked.items[0].review.checks;
+  assert.ok(checks.some(c => c.level === 'warning' && c.message.includes('引用原文核对异常')));
 });
