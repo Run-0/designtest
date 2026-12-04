@@ -1,13 +1,24 @@
 import http from 'node:http';
-import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { createInitialState, mutate, report, calculateTimeBudget, InputError } from './domain.mjs';
-import { createAiClient, describeAiAvailability } from './ai-client.mjs';
+import { mutate, report, calculateTimeBudget, InputError } from './domain.mjs';
+import {
+  createAiClient,
+  describeAiAvailability,
+  beijingDayKey,
+  DEFAULT_DAILY_LIMIT_CNY,
+  buildPresetProvidersList,
+} from './ai-client.mjs';
 import { generateAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources } from './ai-workflow.mjs';
 import { extractDocumentSource } from './document-importer.mjs';
+import { createJsonStore } from './store.mjs';
+import { createSqliteStore } from './sqlite-store.mjs';
+import { loadRuntimeConfig } from './env-config.mjs';
+import { createMailer } from './mailer.mjs';
+import { createAuthService } from './auth.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 192 * 1024;
@@ -29,78 +40,27 @@ const ASSET_MIME_TYPES = {
   woff: 'font/woff',
 };
 
-function save(file, state) {
-  mkdirSync(dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, JSON.stringify(state, null, 2), { encoding: 'utf8', flag: 'wx' });
-  renameSync(temporary, file);
+function isLoopbackHostName(host) {
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
 }
 
-function validStoredState(state) {
-  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-  const string = (value, max, empty = false) => typeof value === 'string' && (empty || value.trim().length > 0) && value.length <= max && !value.includes('\0');
-  const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
-  const number = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
-  const url = value => {
-    if (!string(value, 2000)) return false;
-    try { const parsed = new URL(value); return parsed.protocol === 'https:' && !parsed.username && !parsed.password; } catch { return false; }
-  };
-  if (!object(state) || state.schemaVersion !== 1 || state.mode !== 'template' || !object(state.profile)) return false;
-  const limits = { name: 80, audience: 300, positioning: 600, platform: 100, tone: 300, goal: 600 };
-  if (!Object.entries(limits).every(([key, max]) => string(state.profile[key], max)) || !number(state.profile.weeklyHours, 1, 40)) return false;
-  if (!Array.isArray(state.sources) || state.sources.length > 100 || !Array.isArray(state.items) || state.items.length > 500 || !Array.isArray(state.events) || state.events.length > 300) return false;
-  if (!state.sources.every(source => object(source) && string(source.id, 100) && string(source.title, 200) && string(source.content, 20000) &&
-      ['builtin', 'user'].includes(source.kind) &&
-      (source.sourceType === undefined || ['text', 'video_transcript', 'manual_post', 'image_ocr'].includes(source.sourceType)) &&
-      (source.url === '' || url(source.url)) && date(source.createdAt))) return false;
-  const sources = new Set(state.sources.map(source => source.id));
-  if (sources.size !== state.sources.length) return false;
-  if (!state.items.every(item => {
-    if (!object(item) || !string(item.id, 100) || !string(item.title, 200) || !string(item.body, 20000, true) ||
-        !string(item.angle, 2000) || !string(item.reason, 2000) || !number(item.estimatedMinutes, 1, 10000) || !number(item.revision, 0, Number.MAX_SAFE_INTEGER) ||
-        !['idea', 'draft', 'reviewed', 'approved', 'published'].includes(item.status) || !date(item.createdAt) || !date(item.updatedAt) ||
-        !Array.isArray(item.sourceIds) || !item.sourceIds.every(sourceId => sources.has(sourceId))) return false;
-    if (item.review !== null && (!object(item.review) || !number(item.review.revision, 0, item.revision) || !date(item.review.createdAt) ||
-        !Array.isArray(item.review.checks) || !item.review.checks.every(check => object(check) && ['pass', 'warning', 'blocker'].includes(check.level) && string(check.message, 2000)))) return false;
-    if (['reviewed', 'approved', 'published'].includes(item.status) && item.review?.revision !== item.revision) return false;
-    if (['approved', 'published'].includes(item.status) && item.review.checks.some(check => check.level === 'blocker')) return false;
-    if (item.status === 'published' ? !url(item.publishedUrl) || !date(item.publishedAt) : item.publishedUrl !== null || item.publishedAt !== null || item.metrics !== null) return false;
-    if (item.metrics !== null && (!object(item.metrics) || !date(item.metrics.recordedAt) || !['views', 'likes', 'comments', 'saves'].every(key => number(item.metrics[key], 0, 1_000_000_000)))) return false;
-    if (item.ai !== undefined && item.ai !== null) {
-      const ai = item.ai;
-      if (!object(ai) || !string(ai.provider, 40) || !string(ai.model, 80) || !date(ai.createdAt)) return false;
-      if (!Array.isArray(ai.cautions) || ai.cautions.length > 12 || !ai.cautions.every(value => string(value, 600))) return false;
-      if (!Array.isArray(ai.toolTrace) || ai.toolTrace.length > 5 || !ai.toolTrace.every(entry => object(entry) && string(entry.tool, 80) && string(entry.summary, 2000))) return false;
-      if (!Array.isArray(ai.usage) || ai.usage.length > 2 || !ai.usage.every(entry => object(entry) && number(entry.promptTokens, 0, 1_000_000_000) && number(entry.completionTokens, 0, 1_000_000_000) && number(entry.totalTokens, 0, 2_000_000_000))) return false;
-      if (!Array.isArray(ai.requestIds) || ai.requestIds.length > 2 || !ai.requestIds.every(value => string(value, 100))) return false;
-      if (ai.query !== undefined && !string(ai.query, 80)) return false;
-      if (ai.querySource !== undefined && !['model', 'fallback:title', 'bound:direct'].includes(ai.querySource)) return false;
-      if (ai.citations !== undefined) {
-        if (!Array.isArray(ai.citations) || ai.citations.length > 20 || !ai.citations.every(c => object(c) && number(c.ref, 1, 100) && string(c.sourceTitle, 200) && string(c.quote, 300))) return false;
-      }
-      if (ai.retrievedChunks !== undefined) {
-        if (!Array.isArray(ai.retrievedChunks) || ai.retrievedChunks.length > 20 || !ai.retrievedChunks.every(c => object(c) && string(c.chunkId, 100) && string(c.sourceId, 100) && string(c.sourceTitle, 200) && string(c.text, 5000))) return false;
-      }
-    }
-    return true;
-  })) return false;
-  if (new Set(state.items.map(item => item.id)).size !== state.items.length) return false;
-  return state.events.every(entry => object(entry) && string(entry.id, 100) && string(entry.type, 100) && string(entry.message, 4000) && date(entry.createdAt));
-}
-
-function load(file) {
-  if (!existsSync(file)) {
-    const state = createInitialState();
-    save(file, state);
-    return state;
+function resolveStore({ store = null, dataFile = null, dbFile = null, env = {} } = {}) {
+  if (store) return store;
+  if (dbFile) {
+    return createSqliteStore({ dbFile, migrateFromJson: dataFile });
   }
-  let state;
-  try { state = JSON.parse(readFileSync(file, 'utf8')); }
-  catch { throw new Error('本地数据无法读取。为保护资料，服务已停止；原文件不会被覆盖。请从备份恢复。'); }
-  if (!validStoredState(state)) {
-    throw new Error('本地数据格式不受支持或记录已损坏。为保护资料，未重置或覆盖原文件。');
+  if (dataFile) {
+    return createJsonStore({ dataFile });
   }
-  return state;
+  const defaultJson = join(ROOT, 'data', 'workspace.json');
+  if (env?.STORAGE_MODE === 'json' || process.env.STORAGE_MODE === 'json') {
+    return createJsonStore({ dataFile: defaultJson });
+  }
+  return createSqliteStore({
+    dbFile: join(ROOT, 'data', 'workbench.db'),
+    migrateFromJson: defaultJson,
+    legacyBudgetFile: join(ROOT, '.local', 'ai-budget.json'),
+  });
 }
 
 function json(res, status, value, extraHeaders = {}) {
@@ -124,20 +84,178 @@ async function bodyOf(req, maxBytes = MAX_BODY) {
   catch { throw new InputError('请求不是有效的 JSON。'); }
 }
 
-export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiDirectory = null, aiClient = null } = {}) {
-  let state = load(dataFile);
-  // aiClient 仅供自动化测试注入假模型；正常运行只按 aiDirectory 创建真实客户端。
-  const ai = aiClient ?? (aiDirectory ? createAiClient({ directory: aiDirectory, allowToppedUp: true }) : null);
-  let aiOperation = false;
-  const connectionStatus = () => {
-    const budget = { limitCny: 1, reservedCny: 0, remainingCny: 1, attempts: 0 };
-    const result = ai?.status() ?? { configured: false, provider: 'DeepSeek', model: 'deepseek-flash', lastVerifiedAt: null, budget,
-      availability: describeAiAvailability({ configured: false, budget }) };
-    if (aiOperation && result.availability.canGenerateDraft) {
-      result.availability = describeAiAvailability({ configured: result.configured, budget: result.budget, locked: true });
+function validateHostAndOrigin(req, serverPort, config) {
+  const host = String(req.headers.host ?? '').toLowerCase();
+  if (!host || /[\s\0\\/@]/.test(host)) {
+    throw new InputError('请求 Host 头无效。', 403);
+  }
+  if (req.headers['sec-fetch-site'] === 'cross-site') {
+    throw new InputError('不允许跨站请求。', 403);
+  }
+
+  const loopbackBind = isLoopbackHostName(config.bindHost);
+  if (config.authMode === 'local' && loopbackBind && !config.allowedOrigins.length) {
+    if (![`127.0.0.1:${serverPort}`, `localhost:${serverPort}`].includes(host)) {
+      throw new InputError('仅接受本机地址访问。', 403);
+    }
+    if (req.headers.origin && ![`http://127.0.0.1:${serverPort}`, `http://localhost:${serverPort}`].includes(req.headers.origin.toLowerCase())) {
+      throw new InputError('不允许其他网站访问本地工作台接口。', 403);
+    }
+    return 'http';
+  }
+
+  const forwardedProto = config.trustProxy
+    ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
+    : '';
+  const proto = req.socket?.encrypted || forwardedProto === 'https' ? 'https' : 'http';
+
+  const allowedOrigins = new Set(config.allowedOrigins);
+  if (loopbackBind) {
+    allowedOrigins.add(`http://127.0.0.1:${serverPort}`);
+    allowedOrigins.add(`http://localhost:${serverPort}`);
+  }
+  const allowedHosts = new Set([...allowedOrigins].map(o => new URL(o).host.toLowerCase()));
+
+  if (allowedOrigins.size > 0) {
+    if (!allowedHosts.has(host)) {
+      throw new InputError('仅接受已授权域名访问。', 403);
+    }
+    if (req.headers.origin && !allowedOrigins.has(String(req.headers.origin).toLowerCase())) {
+      throw new InputError('不允许未授权来源访问工作台接口。', 403);
+    }
+  } else if (req.headers.origin) {
+    const expectedSameOrigin = `${proto}://${host}`;
+    if (String(req.headers.origin).toLowerCase() !== expectedSameOrigin) {
+      throw new InputError('不允许跨站来源访问工作台接口。', 403);
+    }
+  }
+  return proto;
+}
+
+export function createApp({
+  store = null,
+  dataFile = null,
+  dbFile = null,
+  aiDirectory = null,
+  aiClient = null,
+  config = null,
+  env = null,
+  mailer = null,
+  onDevMail = null,
+  fetchImpl = null,
+} = {}) {
+  const runtimeConfig = config ?? loadRuntimeConfig(env ?? {}, { rootDir: ROOT, loadDotEnv: false });
+  const activeStore = resolveStore({ store, dataFile, dbFile, env: env ?? {} });
+
+  if (runtimeConfig.authMode === 'multi_tenant' && (activeStore.kind !== 'sqlite' || !activeStore.authStore || !activeStore.providerStore)) {
+    throw new InputError('多租户模式必须使用 SQLite v2 事务存储。', 500);
+  }
+
+  // 启动即刻校验库格式与完整性；不将可变状态缓存为跨请求共享的单例变量。
+  activeStore.load(1);
+
+  const isMultiTenant = runtimeConfig.authMode === 'multi_tenant';
+  const ai = aiClient ?? (
+    isMultiTenant
+      ? createAiClient({
+          directory: aiDirectory,
+          usageStore: activeStore.usageStore,
+          providerStore: activeStore.providerStore,
+          masterKeyBytes: runtimeConfig.credsMasterKey,
+          multiTenant: true,
+          allowLocalHttp: false,
+          allowToppedUp: true,
+          ...(fetchImpl ? { fetchImpl } : {}),
+        })
+      : (aiDirectory
+          ? createAiClient({
+              directory: aiDirectory,
+              usageStore: activeStore.usageStore ?? null,
+              multiTenant: false,
+              allowLocalHttp: true,
+              allowToppedUp: true,
+              ...(fetchImpl ? { fetchImpl } : {}),
+            })
+          : null)
+  );
+
+  const devInbox = [];
+  const activeMailer = mailer ?? createMailer({
+    mailMode: runtimeConfig.mailMode,
+    smtp: runtimeConfig.smtp,
+    onDevMail: entry => {
+      if (onDevMail) {
+        onDevMail(entry);
+        return;
+      }
+      if (runtimeConfig.allowDevMailPeek) {
+        devInbox.unshift(entry);
+        if (devInbox.length > 50) devInbox.length = 50;
+      } else {
+        console.log(`[MAIL_MODE=console] 验证码已生成（邮箱：${entry.to}，验证码：${entry.code}）`);
+      }
+    },
+  });
+
+  const authService = isMultiTenant && activeStore.authStore
+    ? createAuthService({
+        authStore: activeStore.authStore,
+        mailer: activeMailer,
+        config: runtimeConfig,
+      })
+    : {
+        authenticateRequest: () => ({ userId: 1, role: 'admin', email: 'local@workbench.invalid', displayName: '本地用户', authMode: 'local' }),
+      };
+
+  const aiOperations = new Set();
+
+  const connectionStatus = (userId = 1) => {
+    const scopedAi = ai?.forUser ? ai.forUser(userId) : ai;
+    const dayKey = beijingDayKey(Date.now());
+    let usageSummary = null;
+    if (activeStore.usageStore) {
+      try {
+        usageSummary = activeStore.usageStore.getAiUsageSummary(dayKey, userId);
+      } catch {
+        usageSummary = null;
+      }
+    } else {
+      usageSummary = {
+        mode: 'daily_guard',
+        dayKey,
+        dailyLimitCny: DEFAULT_DAILY_LIMIT_CNY,
+        todaySpentCny: 0,
+        todayRemainingCny: DEFAULT_DAILY_LIMIT_CNY,
+        todayAttempts: 0,
+        todayTokens: 0,
+        totalSpentCny: 0,
+        totalAttempts: 0,
+        totalTokens: 0,
+        unlimited: false,
+      };
+    }
+    const result = scopedAi?.status() ?? {
+      configured: false,
+      provider: 'DeepSeek',
+      providerId: 'DeepSeek',
+      providerName: 'DeepSeek',
+      model: 'deepseek-flash',
+      baseUrl: 'https://api.deepseek.com',
+      lastVerifiedAt: null,
+      providers: buildPresetProvidersList({ excludeLocalOnly: isMultiTenant }),
+      usageSummary,
+      availability: describeAiAvailability({ configured: false, usageSummary }),
+    };
+    if (aiOperations.has(userId) && result.availability.canGenerateDraft) {
+      result.availability = describeAiAvailability({
+        configured: result.configured,
+        usageSummary: result.usageSummary ?? usageSummary,
+        locked: true,
+      });
     }
     return result;
   };
+
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -145,198 +263,368 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     try {
-      const host = req.headers.host ?? '';
+      if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//')) {
+        throw new InputError('请求路径无效。', 400);
+      }
       const port = server.address()?.port;
-      if (![ `127.0.0.1:${port}`, `localhost:${port}` ].includes(host)) throw new InputError('仅接受本机地址访问。', 403);
-      if (req.headers.origin && ![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(req.headers.origin)) {
-        throw new InputError('不允许其他网站访问本地工作台接口。', 403);
-      }
-      if (req.headers['sec-fetch-site'] === 'cross-site') throw new InputError('不允许跨站请求。', 403);
-      const url = new URL(req.url, `http://${host}`);
-      if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, state);
-      if (req.method === 'GET' && url.pathname === '/api/report') return json(res, 200, report(state));
-      if (req.method === 'GET' && url.pathname === '/api/connection/status') return json(res, 200, connectionStatus());
-      if (req.method === 'GET' && url.pathname === '/api/connection/balance') {
-        if (!ai?.probeBalance) {
-          return json(res, 200, { supported: false, checked: false, message: '当前服务未开启远端账户余额查询。' });
-        }
-        try {
-          return json(res, 200, await ai.probeBalance());
-        } catch (error) {
-          const message = error instanceof InputError ? error.message : '远端账户余额查询失败，请检查网络连接。';
-          return json(res, 200, { supported: true, checked: false, message });
-        }
-      }
-      if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, mode: 'template', modelConnected: connectionStatus().configured, platformConnected: false });
-      if (req.method === 'GET' && url.pathname === '/api/export') {
-        return json(res, 200, state, { 'Content-Disposition': `attachment; filename="solo-workspace-${new Date().toISOString().slice(0, 10)}.json"` });
-      }
-      if (req.method === 'POST' && url.pathname === '/api/connection/key') {
-        if (!ai) throw new InputError('隔离测试服务不允许保存真实凭据。');
-        const input = await bodyOf(req);
-        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('凭据请求格式错误。');
-        return json(res, 200, await ai.installKey(input, { overwrite: true }));
-      }
-      if (req.method === 'POST' && url.pathname === '/api/plan/evaluate-idea') {
-        const input = await bodyOf(req);
-        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('请求格式错误。');
-        if (!ai) throw new InputError('隔离测试服务未配置模型客户端。');
-        const availability = connectionStatus().availability;
-        if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
-        aiOperation = true;
-        try {
-          const result = await evaluateInspiration(ai, structuredClone(state), { idea: input.idea });
-          return json(res, 200, result);
-        } finally { aiOperation = false; }
-      }
-      if (req.method === 'POST' && url.pathname === '/api/sources/import-file') {
-        const input = await bodyOf(req, 3 * 1024 * 1024);
-        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('文件导入请求格式错误。');
-        return json(res, 200, extractDocumentSource({ fileName: input.fileName, base64: input.base64 }));
-      }
-      if (req.method === 'POST' && url.pathname === '/api/plan/ai-suggest') {
-        const input = await bodyOf(req);
-        if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'count' && k !== 'focus')) {
-          throw new InputError('选题规划请求参数无效。');
-        }
-        const count = input.count === undefined ? 3 : input.count;
-        if (!Number.isSafeInteger(count) || count < 1 || count > 5) {
-          throw new InputError('生成数量须为 1 到 5 之间的整数。');
-        }
-        const focus = input.focus === undefined ? '' : input.focus;
-        if (typeof focus !== 'string' || focus.trim().length > 200 || focus.includes('\0')) {
-          throw new InputError('选题范围陈述须为不超过 200 字的有效文本。');
-        }
-        if (!ai) throw new InputError('隔离测试服务未配置模型客户端。');
-        const availability = connectionStatus().availability;
-        if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
-        const budget = calculateTimeBudget(state);
-        if (budget.remainingMinutes < 20) {
-          throw new InputError(`当前本周时间预算仅剩约 ${budget.remainingMinutes} 分钟，不足以规划新内容（每篇至少需 20 分钟）。请先完成已有任务或调整每周时间。`, 400);
-        }
-        aiOperation = true;
-        try {
-          const result = await generateAiPlan(ai, structuredClone(state), { remainingMinutes: budget.remainingMinutes, count, focus });
+      const proto = validateHostAndOrigin(req, port, runtimeConfig);
+      const url = new URL(req.url, `${proto}://${req.headers.host}`);
+
+      if (req.method === 'GET' && url.pathname === '/api/health') {
+        if (!isMultiTenant) {
           return json(res, 200, {
-            candidates: result.candidates,
-            totalMinutes: result.totalMinutes,
-            remainingMinutes: result.remainingMinutes,
-            reason: result.reason,
-            budget,
+            ok: true,
+            mode: 'template',
+            modelConnected: connectionStatus(1).configured,
+            platformConnected: false,
           });
-        } finally { aiOperation = false; }
+        }
+        return json(res, 200, {
+          ok: true,
+          authMode: 'multi_tenant',
+          mailMode: runtimeConfig.mailMode,
+          mode: 'template',
+          platformConnected: false,
+        });
       }
-      const aiMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/ai-draft$/);
-      if (req.method === 'POST' && aiMatch) {
-        await bodyOf(req);
-        const availability = connectionStatus().availability;
-        if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
-        const item = state.items.find(entry => entry.id === aiMatch[1]);
-        if (!item) throw new InputError('内容不存在。', 404);
-        const originalRevision = item.revision;
-        const originalSources = JSON.stringify(state.sources);
-        const originalProfile = JSON.stringify(state.profile);
-        aiOperation = true;
-        try {
-          const result = await generateAiDraft(ai, structuredClone(state), structuredClone(item));
-          const current = state.items.find(entry => entry.id === item.id);
-          if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(state.sources) !== originalSources || JSON.stringify(state.profile) !== originalProfile) {
-            throw new InputError('生成期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。', 409);
-          }
-          const updated = mutate(state, 'PATCH', `/api/items/${item.id}`, { title: result.title, body: result.body });
-          const generated = updated.items.find(entry => entry.id === item.id);
-          generated.sourceIds = result.sourceIds;
-          generated.ai = result.ai;
-          updated.events.unshift({ id: randomUUID(), type: 'ai-draft', message: `「${result.title}」已通过真实 DeepSeek 模型与本机资料读取工具起草，尚待人工核实，未发布。`, createdAt: new Date().toISOString() });
-          updated.events = updated.events.slice(0, 300);
-          save(dataFile, updated);
-          state = updated;
-          return json(res, 200, state);
-        } finally { aiOperation = false; }
-      }
-      const reviewMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/review$/);
-      if (req.method === 'POST' && reviewMatch) {
-        const input = await bodyOf(req);
-        if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'aiVerify')) {
-          throw new InputError('检查请求参数无效。');
-        }
-        if (input.aiVerify !== undefined && typeof input.aiVerify !== 'boolean') {
-          throw new InputError('aiVerify 参数必须是布尔值。');
-        }
-        const aiVerify = input.aiVerify === true;
-        if (!aiVerify) {
-          const updated = mutate(state, 'POST', `/api/items/${reviewMatch[1]}/review`, {});
-          save(dataFile, updated);
-          state = updated;
-          return json(res, 200, state);
-        }
 
-        if (!ai) throw new InputError('隔离测试服务未配置模型客户端。');
-        const availability = connectionStatus().availability;
-        if (!availability.canGenerateDraft) {
-          throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
-        }
-        const item = state.items.find(entry => entry.id === reviewMatch[1]);
-        if (!item) throw new InputError('内容不存在。', 404);
-        if (item.status === 'published') throw new InputError('已发布内容不可重新审核。');
-
-        const localFirst = mutate(state, 'POST', `/api/items/${item.id}/review`, {});
-        const localReviewed = localFirst.items.find(entry => entry.id === item.id);
-        if (localReviewed.review.checks.some(c => c.level === 'blocker')) {
-          localReviewed.review.checks.push({ level: 'warning', message: '由于存在待修复的本地阻断项，本次未发起 AI 对照核查（未产生费用）。' });
-          save(dataFile, localFirst);
-          state = localFirst;
-          return json(res, 200, state);
-        }
-
-        const originalRevision = item.revision;
-        const originalSources = JSON.stringify(state.sources);
-        const originalProfile = JSON.stringify(state.profile);
-        aiOperation = true;
-        try {
-          const verifyResult = await verifyDraftAgainstSources(ai, structuredClone(state), structuredClone(item));
-          const current = state.items.find(entry => entry.id === item.id);
-          if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(state.sources) !== originalSources || JSON.stringify(state.profile) !== originalProfile) {
-            throw new InputError('核查期间内容或资料已变化，为保护你的修改，未写入核查结果；本次模型请求已发生。', 409);
-          }
-          const updated = mutate(state, 'POST', `/api/items/${item.id}/review`, {});
-          const reviewed = updated.items.find(entry => entry.id === item.id);
-          if (verifyResult.skipped) {
-            reviewed.review.checks.push({ level: 'warning', message: verifyResult.reason });
-          } else {
-            reviewed.review.checks = reviewed.review.checks.filter(c => !c.message.includes('未调用 AI 核查'));
-            reviewed.review.checks.push({
-              level: verifyResult.verdict === 'pass' ? 'pass' : 'warning',
-              message: `[AI 对照核查·结论] ${verifyResult.summary}`,
+      // ---- 认证公开接口（仅在 multi_tenant 模式下真实启用） ----
+      if (url.pathname.startsWith('/api/auth/')) {
+        if (!isMultiTenant) {
+          if (req.method === 'GET' && url.pathname === '/api/auth/me') {
+            return json(res, 200, {
+              authMode: 'local',
+              user: { id: 1, email: 'local@workbench.invalid', displayName: '本地用户', role: 'admin' },
             });
-            for (const f of verifyResult.findings) {
-              reviewed.review.checks.push({ level: f.level, message: `[AI 对照核查] ${f.message}` });
+          }
+          throw new InputError('当前处于本地免登录模式（AUTH_MODE=local），无需调用登录认证接口。', 404);
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/auth/dev-inbox') {
+          if (!runtimeConfig.allowDevMailPeek) throw new InputError('未开启开发测试邮箱查看功能。', 404);
+          const emailFilter = String(url.searchParams.get('email') || '').trim().toLowerCase();
+          const list = emailFilter ? devInbox.filter(m => m.to === emailFilter) : devInbox;
+          return json(res, 200, { messages: list });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/auth/me') {
+          const ctx = authService.authenticateRequest(req);
+          return json(res, 200, {
+            authMode: 'multi_tenant',
+            user: { id: ctx.userId, email: ctx.email, displayName: ctx.displayName, role: ctx.role },
+          });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/auth/send-code') {
+          const input = await bodyOf(req);
+          return json(res, 200, await authService.sendCode(req, input));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/auth/register') {
+          const input = await bodyOf(req);
+          const result = await authService.register(req, input);
+          return json(res, 200, {
+            accessToken: result.accessToken,
+            expiresIn: result.expiresIn,
+            user: result.user,
+            claimedLegacy: result.claimedLegacy,
+          }, { 'Set-Cookie': result.cookieHeader });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/auth/login') {
+          const input = await bodyOf(req);
+          const result = await authService.login(req, input);
+          return json(res, 200, {
+            accessToken: result.accessToken,
+            expiresIn: result.expiresIn,
+            user: result.user,
+          }, { 'Set-Cookie': result.cookieHeader });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/auth/refresh') {
+          if (req.headers['content-type']) await bodyOf(req);
+          const result = authService.refresh(req);
+          return json(res, 200, {
+            accessToken: result.accessToken,
+            expiresIn: result.expiresIn,
+            user: result.user,
+          }, { 'Set-Cookie': result.cookieHeader });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
+          const input = req.headers['content-type'] ? await bodyOf(req) : {};
+          const result = authService.logout(req, input);
+          return json(res, 200, { ok: result.ok }, { 'Set-Cookie': result.cookieHeader });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/auth/reset-password') {
+          const input = await bodyOf(req);
+          const result = await authService.resetPassword(req, input);
+          return json(res, 200, { ok: result.ok, message: result.message }, { 'Set-Cookie': result.cookieHeader });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/auth/change-password') {
+          const ctx = authService.authenticateRequest(req);
+          const input = await bodyOf(req);
+          const result = await authService.changePassword(req, ctx, input);
+          return json(res, 200, {
+            accessToken: result.accessToken,
+            expiresIn: result.expiresIn,
+            user: result.user,
+          }, { 'Set-Cookie': result.cookieHeader });
+        }
+        throw new InputError('没有这个认证接口。', 404);
+      }
+
+      // ---- 以下所有业务 /api/* 路由强制经过鉴权上下文，绝不信任客户端传 userId ----
+      if (url.pathname.startsWith('/api/')) {
+        const ctx = authService.authenticateRequest(req);
+        const userId = ctx.userId;
+        const scopedAi = ai?.forUser ? ai.forUser(userId) : ai;
+
+        if (req.method === 'GET' && url.pathname === '/api/state') {
+          return json(res, 200, activeStore.load(userId));
+        }
+        if (req.method === 'GET' && url.pathname === '/api/report') {
+          return json(res, 200, report(activeStore.load(userId)));
+        }
+        if (req.method === 'GET' && url.pathname === '/api/connection/status') {
+          return json(res, 200, connectionStatus(userId));
+        }
+        if (req.method === 'GET' && url.pathname === '/api/connection/balance') {
+          if (!scopedAi?.probeBalance) {
+            return json(res, 200, { supported: false, checked: false, message: '当前服务未开启远端账户余额查询。' });
+          }
+          try {
+            return json(res, 200, await scopedAi.probeBalance());
+          } catch (error) {
+            const message = error instanceof InputError ? error.message : '远端账户余额查询失败，请检查网络连接。';
+            return json(res, 200, { supported: true, checked: false, message });
+          }
+        }
+        if (req.method === 'GET' && url.pathname === '/api/export') {
+          return json(res, 200, activeStore.load(userId), {
+            'Content-Disposition': `attachment; filename="solo-workspace-${new Date().toISOString().slice(0, 10)}.json"`,
+          });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/connection/key') {
+          if (!scopedAi) throw new InputError('隔离测试服务不允许保存真实凭据。');
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('凭据请求格式错误。');
+          return json(res, 200, await scopedAi.installKey(input, { overwrite: true }));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/connection/provider') {
+          if (!scopedAi?.saveProvider) throw new InputError('当前服务未启用多渠道配置。');
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input)
+            || Object.keys(input).some(k => !['id', 'name', 'baseUrl', 'apiKey', 'custom', 'noKeyNeeded', 'syncModels', 'activate'].includes(k))) {
+            throw new InputError('供应商渠道配置参数无效。');
+          }
+          return json(res, 200, await scopedAi.saveProvider(input));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/connection/provider/delete') {
+          if (!scopedAi?.clearProviderOrDelete) throw new InputError('当前服务未启用多渠道管理。');
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input)
+            || Object.keys(input).some(k => !['id', 'action'].includes(k))
+            || typeof input.id !== 'string'
+            || (input.action !== undefined && !['clearKey', 'delete'].includes(input.action))) {
+            throw new InputError('渠道删除或清密参数无效。');
+          }
+          return json(res, 200, scopedAi.clearProviderOrDelete(input));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/connection/provider/sync') {
+          if (!scopedAi?.syncProviderModels) throw new InputError('当前服务未启用模型列表同步。');
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'providerId')) {
+            throw new InputError('同步模型参数无效。');
+          }
+          return json(res, 200, await scopedAi.syncProviderModels(input.providerId));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/connection/active-model') {
+          if (!scopedAi?.setActiveModel) throw new InputError('当前服务未启用多模型切换。');
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input)
+            || Object.keys(input).some(k => !['providerId', 'model'].includes(k))) {
+            throw new InputError('切换模型参数无效。');
+          }
+          return json(res, 200, scopedAi.setActiveModel(input));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/connection/guard') {
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'dailyLimitCny')) {
+            throw new InputError('每日用量上限参数无效。');
+          }
+          const limit = input.dailyLimitCny;
+          if (limit !== null && (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 0 || limit > 1000)) {
+            throw new InputError('每日防刷上限须为空或 0 到 1000 之间的有效数字。');
+          }
+          if (scopedAi?.updateGuard) return json(res, 200, scopedAi.updateGuard({ dailyLimitCny: limit }));
+          if (activeStore.usageStore) {
+            activeStore.usageStore.setAiDailyLimit(limit, userId);
+            return json(res, 200, connectionStatus(userId));
+          }
+          throw new InputError('当前存储模式未开启每日用量护栏配置。');
+        }
+        if (req.method === 'POST' && url.pathname === '/api/plan/evaluate-idea') {
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('请求格式错误。');
+          if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
+          const availability = connectionStatus(userId).availability;
+          if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
+          const stateSnapshot = activeStore.load(userId);
+          aiOperations.add(userId);
+          try {
+            const result = await evaluateInspiration(scopedAi, stateSnapshot, { idea: input.idea });
+            return json(res, 200, result);
+          } finally { aiOperations.delete(userId); }
+        }
+        if (req.method === 'POST' && url.pathname === '/api/sources/import-file') {
+          const input = await bodyOf(req, 3 * 1024 * 1024);
+          if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('文件导入请求格式错误。');
+          return json(res, 200, extractDocumentSource({ fileName: input.fileName, base64: input.base64 }));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/plan/ai-suggest') {
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'count' && k !== 'focus')) {
+            throw new InputError('选题规划请求参数无效。');
+          }
+          const count = input.count === undefined ? 3 : input.count;
+          if (!Number.isSafeInteger(count) || count < 1 || count > 5) {
+            throw new InputError('生成数量须为 1 到 5 之间的整数。');
+          }
+          const focus = input.focus === undefined ? '' : input.focus;
+          if (typeof focus !== 'string' || focus.trim().length > 200 || focus.includes('\0')) {
+            throw new InputError('选题范围陈述须为不超过 200 字的有效文本。');
+          }
+          if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
+          const availability = connectionStatus(userId).availability;
+          if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
+          const stateSnapshot = activeStore.load(userId);
+          const budget = calculateTimeBudget(stateSnapshot);
+          if (budget.remainingMinutes < 20) {
+            throw new InputError(`当前本周时间预算仅剩约 ${budget.remainingMinutes} 分钟，不足以规划新内容（每篇至少需 20 分钟）。请先完成已有任务或调整每周时间。`, 400);
+          }
+          aiOperations.add(userId);
+          try {
+            const result = await generateAiPlan(scopedAi, stateSnapshot, { remainingMinutes: budget.remainingMinutes, count, focus });
+            return json(res, 200, {
+              candidates: result.candidates,
+              totalMinutes: result.totalMinutes,
+              remainingMinutes: result.remainingMinutes,
+              reason: result.reason,
+              overlapReport: result.overlapReport ?? { sourceOverlaps: [], coveredAvoided: [], hasDuplicateCandidates: false },
+              budget,
+            });
+          } finally { aiOperations.delete(userId); }
+        }
+        const aiMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/ai-draft$/);
+        if (req.method === 'POST' && aiMatch) {
+          await bodyOf(req);
+          if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
+          const availability = connectionStatus(userId).availability;
+          if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
+          const beforeState = activeStore.load(userId);
+          const item = beforeState.items.find(entry => entry.id === aiMatch[1]);
+          if (!item) throw new InputError('内容不存在。', 404);
+          const originalRevision = item.revision;
+          const originalSources = JSON.stringify(beforeState.sources);
+          const originalProfile = JSON.stringify(beforeState.profile);
+          aiOperations.add(userId);
+          try {
+            const result = await generateAiDraft(scopedAi, structuredClone(beforeState), structuredClone(item));
+            const latestState = activeStore.load(userId);
+            const current = latestState.items.find(entry => entry.id === item.id);
+            if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(latestState.sources) !== originalSources || JSON.stringify(latestState.profile) !== originalProfile) {
+              throw new InputError('生成期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。', 409);
             }
-            reviewed.review.checks.push({
-              level: 'warning',
-              message: '已完成本地规则检查 + AI 对照资料核查（1 次模型请求）；AI 意见仅供参考，仍须由人工最终核实确认。',
-            });
-            updated.events.unshift({
-              id: randomUUID(),
-              type: 'review',
-              message: `「${item.title}」已完成本地规则 + AI 资料对照核查（结论：${verifyResult.verdict === 'pass' ? '未见明显偏离' : '发现待核实疑点'}）。`,
-              createdAt: new Date().toISOString(),
-            });
-            updated.events = updated.events.slice(0, 300);
+            const updated = mutate(latestState, 'PATCH', `/api/items/${item.id}`, { title: result.title, body: result.body }, activeStore.limits);
+            const generated = updated.items.find(entry => entry.id === item.id);
+            generated.sourceIds = result.sourceIds;
+            generated.ai = result.ai;
+            const aiStatus = connectionStatus(userId);
+            updated.events.unshift({ id: randomUUID(), type: 'ai-draft', message: `「${result.title}」已通过「${aiStatus.providerName || aiStatus.provider} · ${aiStatus.model}」与本机资料读取工具起草，尚待人工核实，未发布。`, createdAt: new Date().toISOString() });
+            updated.events = updated.events.slice(0, activeStore.limits.maxEvents);
+            activeStore.save(updated, userId);
+            return json(res, 200, updated);
+          } finally { aiOperations.delete(userId); }
+        }
+        const reviewMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/review$/);
+        if (req.method === 'POST' && reviewMatch) {
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'aiVerify')) {
+            throw new InputError('检查请求参数无效。');
           }
-          save(dataFile, updated);
-          state = updated;
-          return json(res, 200, state);
-        } finally { aiOperation = false; }
+          if (input.aiVerify !== undefined && typeof input.aiVerify !== 'boolean') {
+            throw new InputError('aiVerify 参数必须是布尔值。');
+          }
+          const aiVerify = input.aiVerify === true;
+          const currentState = activeStore.load(userId);
+          if (!aiVerify) {
+            const updated = mutate(currentState, 'POST', `/api/items/${reviewMatch[1]}/review`, {}, activeStore.limits);
+            activeStore.save(updated, userId);
+            return json(res, 200, updated);
+          }
+
+          if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
+          const availability = connectionStatus(userId).availability;
+          if (!availability.canGenerateDraft) {
+            throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
+          }
+          const item = currentState.items.find(entry => entry.id === reviewMatch[1]);
+          if (!item) throw new InputError('内容不存在。', 404);
+          if (item.status === 'published') throw new InputError('已发布内容不可重新审核。');
+
+          const localFirst = mutate(currentState, 'POST', `/api/items/${item.id}/review`, {}, activeStore.limits);
+          const localReviewed = localFirst.items.find(entry => entry.id === item.id);
+          if (localReviewed.review.checks.some(c => c.level === 'blocker')) {
+            localReviewed.review.checks.push({ level: 'warning', message: '由于存在待修复的本地阻断项，本次未发起 AI 对照核查（未产生费用）。' });
+            activeStore.save(localFirst, userId);
+            return json(res, 200, localFirst);
+          }
+
+          const originalRevision = item.revision;
+          const originalSources = JSON.stringify(currentState.sources);
+          const originalProfile = JSON.stringify(currentState.profile);
+          aiOperations.add(userId);
+          try {
+            const verifyResult = await verifyDraftAgainstSources(scopedAi, structuredClone(currentState), structuredClone(item));
+            const latestState = activeStore.load(userId);
+            const current = latestState.items.find(entry => entry.id === item.id);
+            if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(latestState.sources) !== originalSources || JSON.stringify(latestState.profile) !== originalProfile) {
+              throw new InputError('核查期间内容或资料已变化，为保护你的修改，未写入核查结果；本次模型请求已发生。', 409);
+            }
+            const updated = mutate(latestState, 'POST', `/api/items/${item.id}/review`, {}, activeStore.limits);
+            const reviewed = updated.items.find(entry => entry.id === item.id);
+            if (verifyResult.skipped) {
+              reviewed.review.checks.push({ level: 'warning', message: verifyResult.reason });
+            } else {
+              reviewed.review.checks = reviewed.review.checks.filter(c => !c.message.includes('未调用 AI 核查'));
+              reviewed.review.checks.push({
+                level: verifyResult.verdict === 'pass' ? 'pass' : 'warning',
+                message: `[AI 对照核查·结论] ${verifyResult.summary}`,
+              });
+              for (const f of verifyResult.findings) {
+                reviewed.review.checks.push({ level: f.level, message: `[AI 对照核查] ${f.message}` });
+              }
+              reviewed.review.checks.push({
+                level: 'warning',
+                message: '已完成本地规则检查 + AI 对照资料核查（1 次模型请求）；AI 意见仅供参考，仍须由人工最终核实确认。',
+              });
+              updated.events.unshift({
+                id: randomUUID(),
+                type: 'review',
+                message: `「${item.title}」已完成本地规则 + AI 资料对照核查（结论：${verifyResult.verdict === 'pass' ? '未见明显偏离' : '发现待核实疑点'}）。`,
+                createdAt: new Date().toISOString(),
+              });
+              updated.events = updated.events.slice(0, activeStore.limits.maxEvents);
+            }
+            activeStore.save(updated, userId);
+            return json(res, 200, updated);
+          } finally { aiOperations.delete(userId); }
+        }
+        if (['POST', 'PATCH', 'DELETE'].includes(req.method)) {
+          const input = await bodyOf(req);
+          const currentState = activeStore.load(userId);
+          const updated = mutate(currentState, req.method, url.pathname, input, activeStore.limits);
+          activeStore.save(updated, userId);
+          return json(res, 200, updated);
+        }
+        throw new InputError('没有这个接口。', 404);
       }
-      if (['POST', 'PATCH', 'DELETE'].includes(req.method) && url.pathname.startsWith('/api/')) {
-        const input = await bodyOf(req);
-        // All mutations and writes are synchronous after body parsing. Failed transactions do not replace state.
-        const updated = mutate(state, req.method, url.pathname, input);
-        save(dataFile, updated);
-        state = updated;
-        return json(res, 200, state);
-      }
+
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
         const distHtml = join(ROOT, 'dist', 'index.html');
         if (existsSync(distHtml)) {
@@ -357,6 +645,9 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
         return res.end(content);
       }
       if (req.method === 'GET' && PUBLIC_FILES.has(url.pathname)) {
+        if (isMultiTenant && (url.pathname === '/connect.html' || url.pathname === '/connect.js')) {
+          throw new InputError('多租户模式下请登录后在工作台设置中配置模型渠道。', 404);
+        }
         const [name, type] = PUBLIC_FILES.get(url.pathname);
         let content;
         try { content = readFileSync(join(ROOT, 'public', name)); }
@@ -368,18 +659,27 @@ export function createApp({ dataFile = join(ROOT, 'data', 'workspace.json'), aiD
       throw new InputError('未找到页面或接口。', 404);
     } catch (error) {
       if (error instanceof InputError) {
+        const extraHeaders = error.clearCookieHeader ? { 'Set-Cookie': error.clearCookieHeader } : {};
         return json(res, error.status, {
           error: error.message,
           ...(typeof error.code === 'string' ? { code: error.code } : {}),
           ...(error.gap && typeof error.gap === 'object' ? { gap: error.gap } : {}),
-        });
+        }, extraHeaders);
       }
       console.error('本地服务错误：', error.message);
       return json(res, 500, { error: '本地保存或读取失败，未确认成功。请检查磁盘空间与文件权限后重试。' });
     }
   });
+
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
+  server.storageLocation = activeStore.location;
+  server.storageKind = activeStore.kind;
+  server.authMode = runtimeConfig.authMode;
+  server.on('close', () => {
+    try { activeMailer?.close?.(); } catch { /* 清理关闭 */ }
+    try { activeStore.close?.(); } catch { /* 清理关闭 */ }
+  });
   return server;
 }
 
@@ -390,14 +690,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exitCode = 1;
   } else {
     try {
-      const app = createApp({ aiDirectory: join(ROOT, '.local') });
+      const cliEnv = loadRuntimeConfig(process.env, { rootDir: ROOT, loadDotEnv: true });
+      const app = createApp({
+        aiDirectory: join(ROOT, '.local'),
+        config: cliEnv,
+      });
       app.on('error', error => {
         console.error(error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用。如果工作台已启动，请直接打开 http://127.0.0.1:${port}` : error.message);
         process.exitCode = 1;
       });
-      app.listen(port, '127.0.0.1', () => {
-        const url = `http://127.0.0.1:${port}`;
-        console.log(`一人效率实验室：${url}\n模式：本地人工审核工作台；AI 连接状态请看页面。不连接发布平台账号。\n数据保存在：${join(ROOT, 'data', 'workspace.json')}\n关闭此窗口或按 Ctrl+C 停止服务。`);
+      app.listen(port, cliEnv.bindHost, () => {
+        const displayHost = isLoopbackHostName(cliEnv.bindHost) ? '127.0.0.1' : cliEnv.bindHost;
+        const url = `http://${displayHost}:${port}`;
+        console.log(`一人效率实验室：${url}\n模式：${cliEnv.authMode === 'multi_tenant' ? '多租户登录鉴权模式' : '本地人工审核工作台（AUTH_MODE=local）'}；AI 连接状态请看页面。不连接发布平台账号。\n数据保存在：${app.storageLocation}（${app.storageKind === 'sqlite' ? 'SQLite WAL' : 'JSON'}）\n关闭此窗口或按 Ctrl+C 停止服务。`);
         if (process.argv.includes('--open') && process.platform === 'win32') {
           execFile('cmd.exe', ['/c', 'start', '', url], error => {
             if (error) console.log(`浏览器未自动打开，请手动访问：${url}`);

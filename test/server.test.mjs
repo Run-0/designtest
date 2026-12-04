@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createApp } from '../server.mjs';
+import { createAiClient } from '../ai-client.mjs';
 import { createInitialState, InputError, mutate } from '../domain.mjs';
 
 async function closeServer(server) {
@@ -353,6 +354,7 @@ test('HTTP：静态文件白名单不能读取源码、真实数据路径或任�
   const before = await snapshot(server, fixture);
   const paths = [
     '/domain.mjs', '/server.mjs', '/package.json', '/data/workspace.json',
+    '/data/workbench.db', '/data/workbench.db-wal', '/workbench.db',
     '/../server.mjs', '/public/../domain.mjs', '/%2e%2e/server.mjs',
     '/%2e%2e%2fserver.mjs', '/..%5cserver.mjs', '/%00/server.mjs',
     `/${secretFile.replaceAll('\\', '/')}`, `/${encodeURIComponent(secretFile)}`,
@@ -642,6 +644,8 @@ test('HTTP：POST /api/plan/ai-suggest 接收并校验 count 与 focus 参数并
   const okRes = await write(server, 'POST', '/api/plan/ai-suggest', { count: 1, focus: '待办分类，侧重实用步骤' });
   assert.equal(okRes.status, 200);
   assert.equal(okRes.json.candidates.length, 1);
+  assert.ok(okRes.json.candidates[0].overlapInfo && typeof okRes.json.candidates[0].overlapInfo.duplicateRisk === 'boolean');
+  assert.ok(okRes.json.overlapReport && Array.isArray(okRes.json.overlapReport.sourceOverlaps) && Array.isArray(okRes.json.overlapReport.coveredAvoided));
   assert.equal(capturedBody.requestedCount, 1);
   assert.equal(capturedBody.userRequirement, '待办分类，侧重实用步骤');
   assert.equal(chatCalls, 1);
@@ -652,4 +656,53 @@ test('HTTP：POST /api/plan/ai-suggest 接收并校验 count 与 focus 参数并
   assert.equal(missRes.json.gap.gapType, 'no_local_match');
   assert.equal(missRes.json.gap.matchedCount, 0);
   assert.equal(chatCalls, 1, '本地 0 命中时不得调用模型');
+});
+
+test('HTTP：多渠道接口（保存/同步模型/切换当前模型/清除或删除）校验入参且不泄露凭据', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-multi-provider-http-'));
+  const dataFile = join(dir, 'workspace.json');
+  const aiDir = join(dir, 'ai');
+  const mockAi = createAiClient({
+    directory: aiDir,
+    protect: v => `DPAPI:${v}`,
+    unprotect: v => v.replace(/^DPAPI:/, ''),
+    fetchImpl: async url => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/user/balance')) {
+        return { ok: true, status: 200, json: async () => ({ is_available: true, balance_infos: [{ currency: 'CNY', granted_balance: '1.00', topped_up_balance: '0.00' }] }) };
+      }
+      if (parsed.pathname.endsWith('/models')) {
+        return { ok: true, status: 200, json: async () => ({ data: [{ id: 'qwen-plus' }, { id: 'qwen-max' }] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  const server = createApp({ dataFile, aiClient: mockAi });
+  t.after(async () => { await closeServer(server); await rm(dir, { recursive: true, force: true }); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  const badParam = await write(server, 'POST', '/api/connection/provider', { id: 'Qwen', extraField: true });
+  assert.equal(badParam.status, 400);
+
+  const saved = await write(server, 'POST', '/api/connection/provider', {
+    id: 'Qwen',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKey: 'sk-qwen-test-secret-0001',
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.configured, true);
+  assert.equal(saved.json.providerId, 'Qwen');
+  assert.equal(JSON.stringify(saved.json).includes('sk-qwen-test-secret-0001'), false);
+
+  const synced = await write(server, 'POST', '/api/connection/provider/sync', { providerId: 'Qwen' });
+  assert.equal(synced.status, 200);
+  assert.deepEqual(synced.json.observedModelIds, ['qwen-plus', 'qwen-max']);
+
+  const switched = await write(server, 'POST', '/api/connection/active-model', { providerId: 'Qwen', model: 'qwen-custom-preview' });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.json.model, 'qwen-custom-preview');
+
+  const cleared = await write(server, 'POST', '/api/connection/provider/delete', { id: 'Qwen', action: 'clearKey' });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.json.configured, false);
 });

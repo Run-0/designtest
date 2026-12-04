@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAiClient, PRICE_CHECKED_UNTIL } from '../ai-client.mjs';
+import { createAiClient, estimateUsageCny, beijingDayKey } from '../ai-client.mjs';
 
 // 全部响应仅作离线软件测试，不是真实 AI 验证；不使用现存凭据或本机保护服务。
 const NOW = Date.parse('2026-10-29T00:30:00+08:00');
@@ -12,16 +12,34 @@ const CIPHER = 'simulated-protection-not-real-encryption';
 const MODEL = 'deepseek-flash';
 const MESSAGES = [{ role: 'user', content: '仅作软件测试' }];
 const TOOL = { type: 'function', function: { name: 'read_materials' } };
-const balance = (fields = {}, available = true) => ({ is_available: available, balance_infos: [{ currency: 'CNY', granted_balance: '1.00', topped_up_balance: '0.00', ...fields }] });
-const result = () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '仅作软件测试的模拟输出' } }], usage: { prompt_tokens: 100, completion_tokens: 100, total_tokens: 200 } });
+const balance = (fields = {}, available = true) => ({
+  is_available: available,
+  balance_infos: [{ currency: 'CNY', granted_balance: '1.00', topped_up_balance: '0.00', ...fields }],
+});
+const result = (usage = { prompt_tokens: 100, completion_tokens: 100, total_tokens: 200 }) => ({
+  choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '仅作软件测试的模拟输出' } }],
+  usage,
+});
 const response = (value, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => structuredClone(value) });
 
-function fixture(t) {
+function fixture(t, clientOverrides = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'ai-client-software-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const keyFile = join(directory, 'deepseek-key.dpapi.json');
-  const budgetFile = join(directory, 'ai-budget.json');
-  const f = { directory, keyFile, budgetFile, requests: [], protected: [], unprotected: [], now: NOW, balance: balance(), models: { data: [{ id: MODEL }] }, completion: () => response(result()), balanceStatus: 200 };
+  const usageFile = join(directory, 'ai-usage.json');
+  const f = {
+    directory,
+    keyFile,
+    usageFile,
+    requests: [],
+    protected: [],
+    unprotected: [],
+    now: NOW,
+    balance: balance(),
+    models: { data: [{ id: MODEL }] },
+    completion: () => response(result()),
+    balanceStatus: 200,
+  };
   f.options = {
     directory,
     clock: () => f.now,
@@ -42,10 +60,11 @@ function fixture(t) {
       assert.equal(options.headers['Content-Type'], 'application/json');
       return f.completion(JSON.parse(options.body));
     },
+    ...clientOverrides,
   };
   f.client = createAiClient(f.options);
   f.install = () => f.client.installKey(KEY);
-  f.ledger = () => JSON.parse(readFileSync(budgetFile, 'utf8'));
+  f.ledger = () => JSON.parse(readFileSync(usageFile, 'utf8'));
   f.posts = () => f.requests.filter(request => request.options.method === 'POST');
   return f;
 }
@@ -77,7 +96,7 @@ test('状态不泄露凭据；模拟保护保存、重启解保护且禁止覆�
   assert.deepEqual(f.unprotected, [CIPHER]);
   await assert.rejects(restarted.installKey(KEY), /已有专用凭据/);
   assert.equal(readFileSync(f.keyFile, 'utf8'), saved);
-  assert.deepEqual(readdirSync(f.directory).sort(), ['ai-budget.json', 'deepseek-key.dpapi.json']);
+  assert.deepEqual(readdirSync(f.directory).sort(), ['ai-usage.json', 'deepseek-key.dpapi.json']);
 });
 
 test('非法密钥、无法核对的余额和缺失型号均不保存凭据', async t => {
@@ -91,9 +110,8 @@ test('非法密钥、无法核对的余额和缺失型号均不保存凭据', as
     { balance: balance({ currency: 'USD' }) },
     { balance: balance({ granted_balance: 'NaN' }) },
     { balance: balance({ topped_up_balance: undefined }) },
-    { balance: balance({ granted_balance: '0.049' }) },
+    { balance: balance({ granted_balance: '0.009', topped_up_balance: '0.00' }) },
     { balance: balance({}, false) },
-    { balance: balance({ topped_up_balance: '0.01' }) },
     { models: { data: [{ id: 'unapproved-model' }] } },
     { models: { data: null } },
     { balanceStatus: 401 },
@@ -103,13 +121,13 @@ test('非法密钥、无法核对的余额和缺失型号均不保存凭据', as
     await assert.rejects(f.install(), /余额|型号|密钥验证失败/);
     assert.equal(f.client.status().configured, false);
     assert.equal(existsSync(f.keyFile), false);
-    assert.equal(f.ledger().reservedCents, 0);
+    assert.equal(f.ledger().logs.length, 0);
   }
   assert.deepEqual(f.protected, []);
   assert.equal(f.posts().length, 0);
 });
 
-test('每次先落盘预留 ¥0.05；网络、HTTP、截断、JSON 和用量失败不退不重试', async t => {
+test('真实 Token 用量结算：成功按 Token 计入今日花费，网络/HTTP/截断/格式异常记录失败且不虚扣日限额', async t => {
   const f = fixture(t);
   await f.install();
   const failures = [
@@ -123,62 +141,50 @@ test('每次先落盘预留 ¥0.05；网络、HTTP、截断、JSON 和用量失�
   for (const [index, failure] of failures.entries()) {
     f.completion = () => {
       const pending = f.ledger();
-      assert.equal(pending.reservedCents, (index + 1) * 5);
-      assert.equal(pending.calls.at(-1).status, 'pending');
-      assert.equal(pending.calls.at(-1).createdAt, new Date(NOW).toISOString());
+      assert.equal(pending.logs.at(-1).status, 'pending');
+      assert.equal(pending.logs.at(-1).dayKey, beijingDayKey(NOW));
       return failure();
     };
     await assert.rejects(f.client.chat(MESSAGES), /超时|未成功|截断|用量/);
     assert.equal(f.posts().length, index + 1);
-    assert.equal(f.ledger().reservedCents, (index + 1) * 5);
-    assert.ok(f.ledger().calls.every(call => call.status === 'failed' && call.reservedCny === 0.05));
+    assert.equal(f.client.status().usageSummary.todaySpentCny, 0, '失败请求不得虚扣今日限额');
+    assert.equal(f.client.status().usageSummary.todayAttempts, index + 1);
   }
-  f.completion = () => response(result());
+
+  f.completion = () => response(result({ prompt_tokens: 1000, prompt_cache_hit_tokens: 500, completion_tokens: 500, total_tokens: 1500 }));
+  const ok = await f.client.chat(MESSAGES);
+  const expectedCost = estimateUsageCny('DeepSeek', MODEL, { prompt_tokens: 1000, prompt_cache_hit_tokens: 500, completion_tokens: 500 });
+  assert.equal(ok.usage.estimatedCny, expectedCost);
+  assert.equal(f.client.status().usageSummary.todaySpentCny, expectedCost);
+  assert.equal(f.ledger().logs.at(-1).status, 'success');
+});
+
+test('长期实用护栏：支持修改每日防刷上限、北京零点自动清零以及关闭日上限模式', async t => {
+  const f = fixture(t);
+  await f.install();
+  f.client.updateGuard({ dailyLimitCny: 0.5 });
+  // 单次返回 200,000 prompt_tokens + 20,000 completion_tokens => (0.4 + 0.16) = ¥0.56，触发当天后续拦截
+  f.completion = () => response(result({ prompt_tokens: 200000, completion_tokens: 20000, total_tokens: 220000 }));
   await f.client.chat(MESSAGES);
-  assert.equal(f.ledger().reservedCents, 35);
-  assert.equal(f.ledger().calls.at(-1).status, 'success');
-});
+  assert.equal(f.client.status().availability.code, 'daily_limit_reached');
+  const beforeReject = f.requests.length;
+  await assert.rejects(f.client.chat(MESSAGES), /每日防刷上限/);
+  assert.equal(f.requests.length, beforeReject, '超过今日上限必须在发网前阻断');
 
-test('¥1 总预算含失败尝试：允许二十次、第二十一次在 fetch 前拒绝', async t => {
-  const f = fixture(t);
-  await f.install();
-  for (let i = 0; i < 20; i++) {
-    f.completion = () => response(result(), i % 2 ? 503 : 200);
-    if (i % 2) await assert.rejects(f.client.chat(MESSAGES), /HTTP 503/);
-    else await f.client.chat(MESSAGES);
-  }
-  assert.deepEqual(f.client.status().budget, { limitCny: 1, reservedCny: 1, remainingCny: 0, attempts: 20 });
-  const before = f.requests.length;
-  await assert.rejects(f.client.chat(MESSAGES), /¥1/);
-  assert.equal(f.requests.length, before);
-  assert.equal(f.posts().length, 20);
-  assert.equal(f.ledger().reservedCents, 100);
-});
+  // 跨过北京时间 00:00 自动重置当日可用额度，且历史累计保留
+  f.now = Date.parse('2026-10-30T00:00:01+08:00');
+  assert.equal(f.client.status().availability.code, 'ready');
+  assert.equal(f.client.status().usageSummary.todaySpentCny, 0);
+  assert.equal(f.client.status().usageSummary.totalSpentCny, 0.56);
 
-test('重新创建客户端不重置已预留预算，包括失败记录', async t => {
-  const f = fixture(t);
-  await f.install();
-  f.completion = () => response({}, 500);
-  await assert.rejects(f.client.chat(MESSAGES));
-  const restarted = createAiClient(f.options);
-  assert.equal(restarted.status().budget.reservedCny, 0.05);
-  f.completion = () => response(result());
-  await restarted.chat(MESSAGES);
-  assert.equal(restarted.status().budget.attempts, 2);
-  assert.equal(f.ledger().reservedCents, 10);
-  assert.deepEqual(f.ledger().calls.map(call => call.status), ['failed', 'success']);
-});
-
-test('价格窗口截止及之后拒绝，且不查询余额或预留', async t => {
-  const f = fixture(t);
-  await f.install();
-  const before = f.requests.length;
-  for (const now of [PRICE_CHECKED_UNTIL, PRICE_CHECKED_UNTIL + 1000]) {
-    f.now = now; // 仅过期边界用例偏离固定测试时刻。
-    await assert.rejects(f.client.chat(MESSAGES), /价格核验窗口已过期/);
-  }
-  assert.equal(f.requests.length, before);
-  assert.equal(f.ledger().reservedCents, 0);
+  // 关闭每日限额（null）后即使再次超 0.5 也保持放行，但仍保留审计日志
+  await f.client.chat(MESSAGES);
+  assert.equal(f.client.status().availability.code, 'daily_limit_reached');
+  f.client.updateGuard({ dailyLimitCny: null });
+  assert.equal(f.client.status().usageSummary.unlimited, true);
+  assert.equal(f.client.status().availability.code, 'ready');
+  await f.client.chat(MESSAGES);
+  assert.equal(f.client.status().usageSummary.totalAttempts, 3);
 });
 
 test('拒绝越界模型、输出、思考、流式及工具；按 UTF-8 字节限制请求', async t => {
@@ -195,7 +201,7 @@ test('拒绝越界模型、输出、思考、流式及工具；按 UTF-8 字节�
   ]) await assert.rejects(f.client.chat(MESSAGES, options), /参数范围|未授权工具/);
   await assert.rejects(f.client.chat([{ role: 'user', content: '汉'.repeat(4000) }]), /资料过长/);
   assert.equal(f.requests.length, before);
-  assert.equal(f.ledger().reservedCents, 0);
+
   const empty = [{ role: 'user', content: '' }];
   const overhead = Buffer.byteLength(JSON.stringify({ model: MODEL, messages: empty, stream: false, thinking: { type: 'disabled' }, max_tokens: 1600 }));
   const boundary = [{ role: 'user', content: 'x'.repeat(12000 - overhead) }];
@@ -206,31 +212,24 @@ test('拒绝越界模型、输出、思考、流式及工具；按 UTF-8 字节�
   assert.deepEqual(JSON.parse(f.posts()[1].options.body).tools, [TOOL]);
 });
 
-test('生成前重新查询赠送余额：充值、不可用和不足均停止且不扣预留', async t => {
+test('余额检查：默认允许个人充值余额，账户停用、格式损坏或低于 ¥0.01 仍拦截', async t => {
   const f = fixture(t);
   await f.install();
-  for (const value of [balance({ topped_up_balance: '0.01' }), balance({}, false), balance({ granted_balance: '0.04' }), {}]) {
-    f.balance = value;
-    await assert.rejects(f.client.chat(MESSAGES), /余额/);
-    assert.equal(f.posts().length, 0);
-    assert.equal(f.ledger().reservedCents, 0);
-  }
-  assert.equal(f.requests.length, 6);
-});
-
-test('显式授权充值余额后允许使用：充值可用且满足单次预算时正常调用，不足仍停止', async t => {
-  const f = fixture(t);
-  f.options.allowToppedUp = true;
-  f.client = createAiClient(f.options);
-  await f.install();
-  // 充值余额 5.00，赠送 0，授权允许使用
   f.balance = balance({ granted_balance: '0.00', topped_up_balance: '5.00' });
   await f.client.chat(MESSAGES);
   assert.equal(f.posts().length, 1);
 
-  // 充值余额 0.02，不足单次 0.05 预留，依然安全停止
-  f.balance = balance({ granted_balance: '0.00', topped_up_balance: '0.02' });
-  await assert.rejects(f.client.chat(MESSAGES), /可用账户余额不足/);
+  for (const value of [balance({}, false), balance({ granted_balance: '0.005', topped_up_balance: '0.00' }), {}]) {
+    f.balance = value;
+    await assert.rejects(f.client.chat(MESSAGES), /余额/);
+  }
+  assert.equal(f.posts().length, 1);
+
+  // 显式关闭 allowToppedUp 时仍严格拦截充值余额
+  const giftOnly = fixture(t, { allowToppedUp: false });
+  await giftOnly.install();
+  giftOnly.balance = balance({ topped_up_balance: '0.01' });
+  await assert.rejects(giftOnly.client.chat(MESSAGES), /仅允许使用赠送余额/);
 });
 
 test('Authorization 仅交给 api.deepseek.com，所有请求禁止重定向', async t => {
@@ -238,8 +237,10 @@ test('Authorization 仅交给 api.deepseek.com，所有请求禁止重定向', a
   await f.install();
   await f.client.chat(MESSAGES);
   assert.deepEqual(f.requests.map(({ url }) => url), [
-    'https://api.deepseek.com/user/balance', 'https://api.deepseek.com/models',
-    'https://api.deepseek.com/user/balance', 'https://api.deepseek.com/chat/completions',
+    'https://api.deepseek.com/user/balance',
+    'https://api.deepseek.com/models',
+    'https://api.deepseek.com/user/balance',
+    'https://api.deepseek.com/chat/completions',
   ]);
   f.balanceStatus = 302;
   await assert.rejects(f.client.chat(MESSAGES), /HTTP 302/);
@@ -247,86 +248,34 @@ test('Authorization 仅交给 api.deepseek.com，所有请求禁止重定向', a
   assert.equal(f.requests.at(-1).options.redirect, 'error');
 });
 
-test('账本可显式扩充上限：保留已用预留并继续计费', async t => {
+test('坏用量日志拒绝加载且不覆盖或自动清零；并发互斥保护并返回 409', async t => {
   const f = fixture(t);
   await f.install();
-  const calls = Array.from({ length: 19 }, (_, index) => ({ id: `synthetic-${index}`, status: 'failed', reservedCny: 0.05 }));
-  writeFileSync(f.budgetFile, JSON.stringify({ limitCents: 300, reservedCents: 95, calls }));
-  const restarted = createAiClient(f.options);
-  assert.equal(restarted.status().budget.limitCny, 3);
-  assert.equal(restarted.status().budget.reservedCny, 0.95);
-  assert.equal(restarted.status().budget.remainingCny, 2.05);
-  assert.equal(restarted.status().availability.code, 'ready');
-  f.completion = () => response(result());
-  await restarted.chat(MESSAGES);
-  assert.equal(restarted.status().budget.reservedCny, 1);
-  assert.equal(restarted.status().budget.attempts, 20);
-});
-
-test('坏 ledger 和有凭据但缺失 ledger 拒绝加载，不覆盖或自动清零', t => {
-  const f = fixture(t);
-  const valid = { limitCents: 100, reservedCents: 0, calls: [] };
-  const invalid = ['{', 'null', ...[
-    { ...valid, limitCents: 1001 }, { ...valid, limitCents: 0 }, { ...valid, limitCents: 100.5 },
-    { ...valid, reservedCents: -5 }, { ...valid, reservedCents: 101 },
-    { ...valid, reservedCents: 0.5 }, { ...valid, reservedCents: 5 }, { ...valid, calls: {} },
-  ].map(value => JSON.stringify(value))];
-  for (const text of invalid) {
-    writeFileSync(f.budgetFile, text);
-    assert.throws(() => createAiClient(f.options));
-    assert.equal(readFileSync(f.budgetFile, 'utf8'), text);
+  const valid = { schemaVersion: 1, dailyLimitCny: 5, logs: [] };
+  for (const bad of ['{', 'null', JSON.stringify({ ...valid, dailyLimitCny: 0.1 }), JSON.stringify({ ...valid, logs: {} })]) {
+    writeFileSync(f.usageFile, bad);
+    assert.throws(() => createAiClient(f.options), /用量/);
+    assert.equal(readFileSync(f.usageFile, 'utf8'), bad);
   }
-  rmSync(f.budgetFile);
-  const saved = JSON.stringify({ provider: 'DeepSeek', encryptedKey: CIPHER, verifiedAt: new Date(NOW).toISOString() });
-  writeFileSync(f.keyFile, saved);
-  assert.throws(() => createAiClient(f.options), /预算记录缺失/);
-  assert.equal(existsSync(f.budgetFile), false);
-  assert.equal(readFileSync(f.keyFile, 'utf8'), saved);
-  assert.equal(f.requests.length, 0);
-  assert.deepEqual(f.unprotected, []);
-});
 
-test('同一实例并发请求拒绝第二次，首个请求完成后释放 busy', async t => {
-  const f = fixture(t);
-  await f.install();
+  const f2 = fixture(t);
+  await f2.install();
   let release, entered;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
-  f.completion = async () => { entered(); await gate; return response(result()); };
-  const first = f.client.chat(MESSAGES);
+  f2.completion = async () => { entered(); await gate; return response(result()); };
+  const first = f2.client.chat(MESSAGES);
   await started;
   try {
-    await assert.rejects(f.client.chat(MESSAGES), error => error.status === 409);
-    assert.equal(f.posts().length, 1);
-  } finally { release(); await first; }
-  f.completion = () => response(result());
-  await f.client.chat(MESSAGES);
-  assert.equal(f.ledger().reservedCents, 10);
-});
-
-test('安全回归：用量超出单次预估后，本实例及重启均应停止后续调用', async t => {
-  const f = fixture(t);
-  await f.install();
-  f.completion = () => response({ ...result(), usage: { prompt_tokens: 30000, completion_tokens: 0, total_tokens: 30000 } });
-  await assert.rejects(f.client.chat(MESSAGES), /用量超出/);
-  assert.equal(f.ledger().calls[0].status, 'failed');
-  assert.equal(f.ledger().calls[0].estimatedUpperCny, 0.06);
-  const restarted = createAiClient(f.options);
-  f.completion = () => response(result());
-  const outcomes = [];
-  for (const client of [f.client, restarted]) {
-    outcomes.push((await Promise.allSettled([client.chat(MESSAGES)]))[0].status);
+    await assert.rejects(f2.client.chat(MESSAGES), error => error.status === 409);
+    assert.equal(f2.posts().length, 1);
+  } finally {
+    release();
+    await first;
   }
-  assert.deepEqual(outcomes, ['rejected', 'rejected'], '超预估后没有持久化停机状态，仍允许继续调用');
-});
-
-test('安全回归：共用目录的两个存活实例合计二十次后应拒绝第二十一次', async t => {
-  const f = fixture(t);
-  await f.install();
-  const second = createAiClient(f.options);
-  for (let i = 0; i < 20; i++) await (i % 2 ? second : f.client).chat(MESSAGES);
-  assert.equal(f.posts().length, 20);
-  await assert.rejects(f.client.chat(MESSAGES), /¥1/, '实例各持旧 ledger，丢失预算更新后可超过授权总额');
+  f2.completion = () => response(result());
+  await f2.client.chat(MESSAGES);
+  assert.equal(f2.client.status().usageSummary.todayAttempts, 2);
 });
 
 test('安全回归：余额 null、空串或布尔值不应当作已核验金额', async t => {
@@ -337,22 +286,96 @@ test('安全回归：余额 null、空串或布尔值不应当作已核验金额
     const [outcome] = await Promise.allSettled([f.install()]);
     if (outcome.status === 'fulfilled') accepted.push(fields);
   }
-  assert.deepEqual(accepted, [], 'Number 强制转换把未知充值额当成零、把布尔赠送额当成一元');
+  assert.deepEqual(accepted, []);
 });
 
-test('只读账户余额探测：解析可用总余额且不改动本地预算账本', async t => {
+test('只读账户余额探测：解析可用总余额且不改动本地用量日志', async t => {
   const f = fixture(t);
   await f.install();
   f.balance = {
     is_available: true,
     balance_infos: [{ currency: 'CNY', total_balance: '0.97', granted_balance: '0.00', topped_up_balance: '0.97' }],
   };
-  const before = f.client.status().budget;
-  const result = await f.client.probeBalance();
-  assert.equal(result.checked, true);
-  assert.equal(result.available, true);
-  assert.equal(result.totalCny, 0.97);
-  assert.equal(result.grantedCny, 0);
-  assert.equal(result.toppedUpCny, 0.97);
-  assert.deepEqual(f.client.status().budget, before);
+  const before = f.client.status().usageSummary;
+  const probed = await f.client.probeBalance();
+  assert.equal(probed.checked, true);
+  assert.equal(probed.available, true);
+  assert.equal(probed.totalCny, 0.97);
+  assert.equal(probed.grantedCny, 0);
+  assert.equal(probed.toppedUpCny, 0.97);
+  assert.deepEqual(f.client.status().usageSummary, before);
+});
+
+test('多供应商渠道管理：独立 DPAPI 存档互不覆盖、改 URL 免重填 Key、Ollama 及 reasoner 兼容', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-multi-provider-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const requests = [];
+  const clientOpts = {
+    directory: dir,
+    clock: () => NOW,
+    protect: v => `ENC:${v}`,
+    unprotect: v => v.replace(/^ENC:/, ''),
+    fetchImpl: async (url, options = {}) => {
+      requests.push({ url, headers: options.headers || {}, body: options.body ? JSON.parse(options.body) : null });
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/user/balance')) return response(balance());
+      if (parsed.pathname.endsWith('/models')) {
+        if (parsed.hostname.includes('siliconflow')) return response({ data: [{ id: 'Qwen/Qwen2.5-72B-Instruct' }, { id: 'deepseek-ai/DeepSeek-V3' }] });
+        if (parsed.hostname === '127.0.0.1') return response({ data: [{ id: 'qwen2.5:14b' }] });
+        return response({ data: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] });
+      }
+      if (parsed.pathname.endsWith('/chat/completions')) return response(result());
+      return response({}, 404);
+    },
+  };
+
+  const client = createAiClient(clientOpts);
+  await client.saveProvider({ id: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKey: KEY });
+  const afterSf = await client.saveProvider({
+    id: 'SiliconFlow',
+    baseUrl: 'https://api.siliconflow.cn/v1/',
+    apiKey: 'sf-secret-key-987654',
+  });
+  assert.equal(afterSf.providers.find(p => p.id === 'DeepSeek').hasKey, true, '保存第二个渠道不得覆盖 DeepSeek');
+  assert.equal(afterSf.providers.find(p => p.id === 'SiliconFlow').hasKey, true);
+  assert.equal(JSON.stringify(afterSf).includes('sf-secret-key-987654'), false);
+  assert.equal(JSON.stringify(afterSf).includes('ENC:'), false);
+
+  // 免重填 Key 更新 URL + 同步模型
+  const updatedSf = await client.saveProvider({ id: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1/chat/completions' });
+  assert.equal(updatedSf.providers.find(p => p.id === 'SiliconFlow').baseUrl, 'https://api.siliconflow.cn/v1');
+
+  // 非 localhost 的纯 http 远程地址必须拒绝
+  await assert.rejects(
+    client.saveProvider({ id: 'Custom', custom: true, name: '不安全站点', baseUrl: 'http://evil.example.com/v1', apiKey: 'abc-123456' }),
+    /https/,
+  );
+
+  // 本地 Ollama 免密钥支持，且无空 Bearer 头
+  await client.saveProvider({ id: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1' });
+  client.setActiveModel({ providerId: 'Ollama', model: 'qwen2.5:14b' });
+  await client.chat(MESSAGES);
+  const ollamaChatReq = requests.at(-1);
+  assert.equal(ollamaChatReq.url, 'http://127.0.0.1:11434/v1/chat/completions');
+  assert.equal(ollamaChatReq.headers.Authorization, undefined);
+
+  // 切换到未在 /models 中的自定义型号或 DeepSeek reasoner，重启后仍持久化生效，且 reasoner 不强制关闭 thinking
+  client.setActiveModel({ providerId: 'DeepSeek', model: 'deepseek-reasoner' });
+  const reloaded = createAiClient(clientOpts);
+  assert.equal(reloaded.status().providerId, 'DeepSeek');
+  assert.equal(reloaded.status().model, 'deepseek-reasoner');
+  assert.ok(reloaded.status().providers.find(p => p.id === 'DeepSeek').models.includes('deepseek-reasoner'));
+  await reloaded.chat(MESSAGES);
+  const reasonerReq = requests.at(-1);
+  assert.equal(reasonerReq.body.model, 'deepseek-reasoner');
+  assert.equal(reasonerReq.body.thinking, undefined);
+
+  // 新建自定义渠道后删除；清除内置渠道密钥后回退到其余可用渠道
+  const customSaved = await reloaded.saveProvider({ custom: true, name: '中转站', baseUrl: 'https://relay.example.com/v1', syncModels: false });
+  assert.equal(customSaved.providers.find(p => p.id === customSaved.savedProviderId).hasKey, false);
+  const afterDel = reloaded.clearProviderOrDelete({ id: customSaved.savedProviderId, action: 'delete' });
+  assert.equal(afterDel.providers.some(p => p.id === customSaved.savedProviderId), false);
+  const afterClearDs = reloaded.clearProviderOrDelete({ id: 'DeepSeek', action: 'clearKey' });
+  assert.equal(afterClearDs.providers.find(p => p.id === 'DeepSeek').hasKey, false);
+  assert.equal(afterClearDs.configured, true, '清除 DeepSeek 后应保留其他已就绪渠道');
 });

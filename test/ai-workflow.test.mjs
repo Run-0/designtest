@@ -4,7 +4,16 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAiClient } from '../ai-client.mjs';
-import { generateAiDraft, generateAiPlan, selectMaterials, chunkSource, retrieveChunks, reciprocalRankFusion, verifyDraftAgainstSources } from '../ai-workflow.mjs';
+import {
+  generateAiDraft,
+  generateAiPlan,
+  analyzePlanningContext,
+  selectMaterials,
+  chunkSource,
+  retrieveChunks,
+  reciprocalRankFusion,
+  verifyDraftAgainstSources,
+} from '../ai-workflow.mjs';
 
 // 全部为模拟响应与隔离目录；不调用外部模型、不读取真实数据或凭据。
 const NOW = Date.parse('2026-10-29T00:30:00+08:00');
@@ -54,7 +63,8 @@ async function fixture(t) {
       f.chats.push(JSON.parse(options.body));
       const index = f.chats.length - 1;
       const content = f.replies[Math.min(index, f.replies.length - 1)];
-      return json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }], usage: { prompt_tokens: 100, completion_tokens: 100, total_tokens: 200 } });
+      const usage = f.usage ?? { prompt_tokens: 100, completion_tokens: 100, total_tokens: 200 };
+      return json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }], usage });
     },
   });
   await f.ai.installKey(KEY);
@@ -94,7 +104,7 @@ test('两步 JSON 协议：先取检索词，再由本机挑句并入第二次�
   assert.match(output.ai.toolTrace[0].summary, /检索词「计划」（模型给出）/);
   assert.equal(output.ai.usage.length, 2);
   assert.equal(new Set(output.ai.requestIds).size, 2);
-  assert.equal(f.ai.status().budget.reservedCny, 0.1);
+  assert.equal(f.ai.status().usageSummary.todayAttempts, 2);
 });
 
 test('检索词格式不合规时回退选题标题，并留下明确提醒', async t => {
@@ -159,7 +169,7 @@ test('检索结果为空时在第二次请求前停止，不花第二次钱也�
     });
   });
   assert.equal(f.chats.length, 1, '第二次请求不应发出');
-  assert.equal(f.ai.status().budget.reservedCny, 0.05);
+  assert.equal(f.ai.status().usageSummary.todayAttempts, 1);
 });
 
 test('坏 JSON、未知状态、越界引用和过短正文均拒绝，不覆盖原稿', async t => {
@@ -191,12 +201,12 @@ test('已发布、无资料和额度不足都在模型请求前拒绝', async t 
     assert.equal(f.chats.length, 0);
   }
   const f = await fixture(t);
-  for (let index = 0; index < 19; index += 1) {
-    await f.ai.chat([{ role: 'user', content: '仅作软件测试的预算尝试' }]);
-  }
-  assert.equal(f.ai.status().budget.remainingCny, 0.05);
-  await unchanged(f, () => assert.rejects(generateAiDraft(f.ai, f.state, f.item), /不足两次请求/));
-  assert.equal(f.chats.length, 19);
+  f.ai.updateGuard({ dailyLimitCny: 0.5 });
+  f.usage = { prompt_tokens: 250000, completion_tokens: 0, total_tokens: 250000 };
+  await f.ai.chat([{ role: 'user', content: '累计当日估算消费达 ¥0.50' }]);
+  assert.equal(f.ai.status().availability.code, 'daily_limit_reached');
+  await unchanged(f, () => assert.rejects(generateAiDraft(f.ai, f.state, f.item), /每日防刷上限/));
+  assert.equal(f.chats.length, 1);
 });
 
 test('selectMaterials 全文挑句：长文末尾的关键证据也能取到', () => {
@@ -507,7 +517,7 @@ test('generateAiDraft：已绑定有效 sourceIds 走自适应单步直出（仅
 
   const output = await unchanged(f, () => generateAiDraft(f.ai, f.state, f.item));
   assert.equal(f.chats.length, 1, '已绑定资料时跳过猜词步骤，只需 1 次模型请求');
-  assert.equal(f.ai.status().budget.reservedCny, 0.05);
+  assert.equal(f.ai.status().usageSummary.todayAttempts, 1);
   assert.equal(output.ai.querySource, 'bound:direct');
   assert.equal(output.ai.usage.length, 1);
   assert.deepEqual(output.sourceIds, ['gd-20']);
@@ -515,17 +525,20 @@ test('generateAiDraft：已绑定有效 sourceIds 走自适应单步直出（仅
   assert.ok(payload.retrieved.some(r => r.id === 'gd-20' && r.excerpt.includes('(1/2)ln(1+x^2)+C')), '必须直读绑定资料完整内容');
   assert.match(payload.output, /受控加工与推理边界/);
 
-  // 预算边界验证：剩 ¥0.10 时，已绑定单步起草仅花掉 ¥0.05；剩 ¥0.05 时仍受整轮 ¥0.10 保守保护拦截
+  // 每日用量护栏边界验证：按真实 Token 累计达到日上限后即在请求前安全阻断
   const tightFix = await fixture(t);
   tightFix.state.sources = f.state.sources;
   tightFix.item = f.item;
-  for (let i = 0; i < 18; i += 1) await tightFix.ai.chat([{ role: 'user', content: '测试预算到剩1角' }]);
-  assert.equal(tightFix.ai.status().budget.remainingCny, 0.1);
-  tightFix.replies = Array(20).fill(JSON.stringify({ ...draft(), usedSourceIds: ['gd-20'] }));
+  tightFix.ai.updateGuard({ dailyLimitCny: 0.5 });
+  tightFix.usage = { prompt_tokens: 200000, completion_tokens: 0, total_tokens: 200000 };
+  await tightFix.ai.chat([{ role: 'user', content: '先耗用 ¥0.40' }]);
+  assert.equal(tightFix.ai.status().usageSummary.todayRemainingCny, 0.1);
+  tightFix.replies = Array(5).fill(JSON.stringify({ ...draft(), usedSourceIds: ['gd-20'] }));
+  tightFix.usage = { prompt_tokens: 60000, completion_tokens: 0, total_tokens: 60000 };
   const tightOk = await generateAiDraft(tightFix.ai, tightFix.state, tightFix.item);
   assert.equal(tightOk.sourceIds[0], 'gd-20');
-  assert.equal(tightFix.ai.status().budget.remainingCny, 0.05, '单步直出只消耗 ¥0.05');
-  await assert.rejects(generateAiDraft(tightFix.ai, tightFix.state, tightFix.item), /保守预留/);
+  assert.equal(tightFix.ai.status().availability.code, 'daily_limit_reached');
+  await assert.rejects(generateAiDraft(tightFix.ai, tightFix.state, tightFix.item), /每日防刷上限/);
 });
 
 test('结构感知 + 父子块回捞：大文档分段注入上级标题且连带相邻答案不被截丢', () => {
@@ -646,4 +659,117 @@ test('generateAiPlan：严格传参并截断生成数量 count，且优先匹配
   assert.match(req.output, /严禁|严格生成 1 个候选选题/);
 
   await assert.rejects(generateAiPlan(f.ai, f.state, { count: 6 }), /1 到 5 条/);
+});
+
+test('知识库内容重叠检测与历史覆盖避重：识别跨资料重叠、标注撞车候选且不误拦已归档记录', async t => {
+  const f = await fixture(t);
+  f.state.sources = [
+    {
+      id: 'src-a',
+      title: '专升本基础积分10题',
+      content: [
+        '【原题 1】求不定积分 ∫x/(1+x^2) dx，用凑微分 d(1+x^2) 得出答案 (1/2)ln(1+x^2)+C。',
+        '',
+        '【原题 2】求 ∫e^x dx，基础指数函数积分结果是 e^x+C。',
+      ].join('\n'),
+      kind: 'user',
+    },
+    {
+      id: 'src-b',
+      title: '考研冲刺刷题笔记',
+      content: [
+        '# 重点题型',
+        '例题：计算 ∫x/(1+x^2) dx 的原函数，凑微分方法得 (1/2)ln(1+x^2)+C。',
+        '',
+        '# 全新补充题',
+        '新题：计算定积分 ∫sin(x)/(2+cos(x)) dx，凑微分 d(cos x) 得 -ln(2+cos x)+C。',
+      ].join('\n'),
+      kind: 'user',
+    },
+    {
+      id: 'src-c',
+      title: '时间管理随笔',
+      content: '先把待办分成必须完成、可以推进和暂缓处理三类，然后安排明天最重要的一件事。',
+      kind: 'user',
+    },
+  ];
+  f.state.items = [
+    {
+      id: 'pub-1',
+      title: '专升本积分｜分式凑微分求解',
+      angle: '讲解 ∫x/(1+x^2) dx 的凑微分拆解',
+      status: 'published',
+      archived: false,
+      body: '【原题】求 ∫x/(1+x^2) dx。【简单思路】把 x dx 凑成 1/2 d(1+x^2)，答案为 (1/2)ln(1+x^2)+C。',
+      sourceIds: ['src-a'],
+      ai: { citations: [{ ref: 1, sourceTitle: '专升本基础积分10题', quote: '∫x/(1+x^2) dx' }] },
+    },
+    {
+      id: 'arch-1',
+      title: '归档旧草稿｜e^x 基础公式',
+      angle: '讲基础 ∫e^x dx 怎么算',
+      status: 'draft',
+      archived: true,
+      body: '之前写一半丢进归档的 ∫e^x dx 草稿，不应阻拦重新出题。',
+      sourceIds: ['src-a'],
+    },
+  ];
+
+  // 1) 本地预处理精确检出 src-a <-> src-b 重叠，忽略无关 src-c；且仅避重未归档 pub-1，忽略 arch-1
+  const ctx = analyzePlanningContext(f.state.sources, f.state.items, f.state.sources);
+  assert.ok(ctx.sourceOverlaps.length >= 1, '必须识别 src-a 与 src-b 共享题目重叠');
+  assert.equal(ctx.sourceOverlaps.some(o => o.sourceAId === 'src-c' || o.sourceBId === 'src-c'), false, '无关资料不应误报重叠');
+  assert.ok(ctx.coveredAvoided.some(a => a.itemId === 'pub-1'), '必须把已发布内容覆盖的切片识别出来避重');
+  assert.equal(ctx.coveredAvoided.some(a => a.itemId === 'arch-1'), false, '已归档内容不应强算作历史避重');
+
+  // 2) generateAiPlan 在提示中带出 coveredHistory 与 overlapHints，并在候选结果标注 duplicateRisk + overlappingSources
+  f.replies = [JSON.stringify({
+    status: 'plan',
+    reason: '已优先避开已发布原题并保留对比复盘备选',
+    candidates: [
+      {
+        title: '高数易错｜sin(x)/(2+cos(x)) 换元',
+        angle: '围绕全新补充题 sin(x)/(2+cos(x)) 讲清 d(cos x) 负号陷阱',
+        reason: '全新未写过的题型，无撞车风险',
+        estimatedMinutes: 35,
+        sourceIds: ['src-b'],
+      },
+      {
+        title: '考研必看！x/(1+x^2) 积分秒杀',
+        angle: '从考研题笔记再讲解一遍 ∫x/(1+x^2) dx 的凑微分技巧',
+        reason: '资料写尽后用于二创复盘',
+        estimatedMinutes: 30,
+        sourceIds: ['src-b'],
+      },
+      {
+        title: '入门必背｜e^x 积分公式速记',
+        angle: '重新起草基础指数函数 ∫e^x dx 的公式推导',
+        reason: '此前旧作已归档，可重新推荐写作',
+        estimatedMinutes: 30,
+        sourceIds: ['src-a'],
+      },
+    ],
+  })];
+
+  const planRes = await generateAiPlan(f.ai, f.state, { count: 3, remainingMinutes: 160 });
+  const reqPayload = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(Buffer.byteLength(f.chats[0].messages[1].content, 'utf8') < 11500, true, '整包字节必须在护栏上限内');
+  assert.ok(reqPayload.overlapHints?.overlappingSources?.length >= 1, '提示模型关注资料间重叠');
+  assert.ok(reqPayload.coveredHistory?.some(h => h.title.includes('分式凑微分')), '只应向模型传送非归档历史');
+  assert.equal(reqPayload.coveredHistory?.some(h => h.title.includes('归档旧草稿')), false);
+
+  assert.equal(planRes.overlapReport.sourceOverlaps.length >= 1, true);
+  assert.equal(planRes.overlapReport.hasDuplicateCandidates, true);
+
+  const freshCand = planRes.candidates[0];
+  assert.equal(freshCand.overlapInfo.duplicateRisk, false, '全新题不应误标为撞车');
+  assert.ok(freshCand.overlapInfo.overlappingSources.length >= 1, '引用了含重叠资料源的卡片应提示涉及资料重叠');
+
+  const dupCand = planRes.candidates[1];
+  assert.equal(dupCand.overlapInfo.duplicateRisk, true, '重提已发布题干必须标出撞车风险');
+  assert.equal(dupCand.overlapInfo.similarItems[0].id, 'pub-1');
+  assert.ok(dupCand.overlapInfo.similarItems[0].similarity >= 42);
+
+  const archivedCand = planRes.candidates[2];
+  assert.equal(archivedCand.overlapInfo.duplicateRisk, false, '关联已归档草稿的选题不应被判撞车');
 });

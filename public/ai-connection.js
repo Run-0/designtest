@@ -1,25 +1,24 @@
-// Shared read-only connection status, freshness (30s) and price-window guard used by the workbench and connect page.
+// Shared read-only AI status, 30-second freshness and local daily usage guard display for workbench and connect page.
 export class AiConnectionStatus {
-  constructor(onChange) {
+  constructor(onChange, { getHeaders = null, onUnauthorized = null } = {}) {
     this.onChange = onChange;
+    this.getHeaders = typeof getHeaders === 'function' ? getHeaders : () => ({});
+    this.onUnauthorized = typeof onUnauthorized === 'function' ? onUnauthorized : null;
     this.data = null;
     this.loading = false;
     this.pending = null;
     this.error = 'AI 状态尚未确认，请刷新。';
     this.freshUntil = 0;
-    this.priceUntil = 0;
     this.timer = null;
   }
 
   static labels = {
-    ready: 'AI可尝试 · 未实时验证远端',
+    ready: 'AI可尝试 · 本机护栏就绪',
     not_configured: 'AI未配置',
-    price_expired: 'AI暂停 · 价格核验已到期',
-    budget_exhausted: 'AI暂停 · 测试额度已耗尽',
-    budget_insufficient: 'AI暂停 · 额度不足一轮起草',
+    daily_limit_reached: 'AI暂停 · 已达今日防刷上限',
     usage_paused: 'AI暂停 · 用量保护',
     request_locked: 'AI暂停 · 请求锁定',
-    budget_unreadable: 'AI暂停 · 预算不可读'
+    usage_unreadable: 'AI暂停 · 用量记录不可读',
   };
 
   static timestamp(value) {
@@ -28,8 +27,14 @@ export class AiConnectionStatus {
 
   static time(value) {
     return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
     }).format(new Date(value));
   }
 
@@ -38,26 +43,25 @@ export class AiConnectionStatus {
     const availability = data?.availability;
     const now = performance.now();
     const fresh = Boolean(data && !this.loading && now < this.freshUntil);
-    const priceExpired = Boolean(data && now >= this.priceUntil);
-    const canGenerateDraft = fresh && !priceExpired && data.configured === true && availability.canGenerateDraft === true;
+    const canGenerateDraft = fresh && data.configured === true && availability.canGenerateDraft === true;
     let label = availability ? AiConnectionStatus.labels[availability.code] : 'AI状态未知 · 已禁用';
     let reason = availability?.message || this.error;
     if (this.loading) {
       label = 'AI状态读取中 · 已禁用';
-      reason = '正在只读检查本机保护状态，不调用外部模型。';
-    } else if (availability?.code === 'ready' && priceExpired) {
-      label = AiConnectionStatus.labels.price_expired;
-      reason = '本次价格核验窗口已到期，已暂停起草；请刷新状态并核对价格。上次检查：' + availability.message;
+      reason = '正在只读检查本机护栏状态，不调用外部模型。';
     } else if (data && !fresh) {
       label = 'AI状态需刷新 · 已暂停起草';
       reason = '状态超过 30 秒或页面已离开，不能据此调用。上次检查：' + availability.message;
     }
     return {
-      fresh, canGenerateDraft, label, reason,
-      times: availability
-        ? '本机检查：' + AiConnectionStatus.time(availability.checkedAt) + '；价格核验到期：' + AiConnectionStatus.time(availability.priceCheckedUntil) + '（北京时间 UTC+8）'
-        : '价格核验到期时间暂不可读。',
-      budget: data?.budget || null
+      fresh,
+      canGenerateDraft,
+      label,
+      reason,
+      times: availability?.checkedAt
+        ? '本机检查：' + AiConnectionStatus.time(availability.checkedAt) + '（北京时间 00:00 自动重置今日限额）'
+        : '尚未检查 AI 护栏状态。',
+      usageSummary: data?.usageSummary || null,
     };
   }
 
@@ -71,11 +75,10 @@ export class AiConnectionStatus {
     window.clearTimeout(this.timer);
     const now = performance.now();
     if (!this.data || now >= this.freshUntil) return;
-    const deadline = this.priceUntil > now ? Math.min(this.priceUntil, this.freshUntil) : this.freshUntil;
     this.timer = window.setTimeout(() => {
       this.onChange();
       this.scheduleExpiry();
-    }, Math.max(1, Math.ceil(deadline - now)));
+    }, Math.max(1, Math.ceil(this.freshUntil - now)));
   }
 
   refresh() {
@@ -87,33 +90,58 @@ export class AiConnectionStatus {
     const startedAt = performance.now();
     this.pending = (async () => {
       try {
-        const response = await fetch('/api/connection/status', {
-          credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
-          signal: AbortSignal.timeout(20000)
+        const doFetch = () => fetch('/api/connection/status', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json', ...this.getHeaders() },
+          signal: AbortSignal.timeout(20000),
         });
+        let response = await doFetch();
+        if (response.status === 401 && this.onUnauthorized) {
+          const refreshed = await this.onUnauthorized();
+          if (refreshed) response = await doFetch();
+        }
         if (!response.ok) throw new Error('无法读取 AI 状态，请确认本机服务正常后刷新。');
         const data = await response.json();
         const availability = data?.availability;
-        const budget = data?.budget;
-        if (typeof data?.configured !== 'boolean' || data.provider !== 'DeepSeek' || data.model !== 'deepseek-flash'
-          || (budget !== null && (!budget || !['limitCny', 'reservedCny', 'remainingCny', 'attempts'].every(key => typeof budget[key] === 'number' && Number.isFinite(budget[key]) && budget[key] >= 0)))
-          || !availability || !Object.hasOwn(AiConnectionStatus.labels, availability.code)
-          || typeof availability.message !== 'string' || !availability.message.trim()
-          || availability.canGenerateDraft !== (availability.code === 'ready') || availability.remoteChecked !== false
+        const summary = data?.usageSummary;
+        const validNum = v => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+        const validSummary = summary === null || (
+          summary && typeof summary === 'object'
+          && validNum(summary.todaySpentCny)
+          && validNum(summary.todayAttempts)
+          && validNum(summary.totalSpentCny)
+          && validNum(summary.totalAttempts)
+          && typeof summary.unlimited === 'boolean'
+          && (summary.dailyLimitCny === null || validNum(summary.dailyLimitCny))
+        );
+        if (typeof data?.configured !== 'boolean'
+          || typeof data.provider !== 'string'
+          || typeof data.model !== 'string'
+          || !validSummary
+          || !availability
+          || !Object.hasOwn(AiConnectionStatus.labels, availability.code)
+          || typeof availability.canGenerateDraft !== 'boolean'
+          || (availability.code === 'ready') !== availability.canGenerateDraft
+          || availability.remoteChecked !== false
+          || typeof availability.message !== 'string'
+          || !availability.message.trim()
           || !Number.isFinite(AiConnectionStatus.timestamp(availability.checkedAt))
-          || !Number.isFinite(AiConnectionStatus.timestamp(availability.priceCheckedUntil))
-          || (availability.code === 'ready' && (!data.configured || !budget))) {
-          throw new Error('AI 状态格式不完整（需要 availability），请检查本地服务版本后刷新。');
+          || (availability.canGenerateDraft && (summary === null || data.configured !== true))) {
+          throw new Error('AI 状态格式异常，已禁用生成以防误操作。');
         }
         this.data = data;
-        this.freshUntil = startedAt + 30000;
-        this.priceUntil = startedAt + Math.max(0, AiConnectionStatus.timestamp(availability.priceCheckedUntil) - AiConnectionStatus.timestamp(availability.checkedAt));
         this.error = '';
+        this.freshUntil = startedAt + 30000;
         return data;
       } catch (error) {
         this.data = null;
-        this.error = error.name === 'TimeoutError' ? 'AI 状态读取超时，请刷新后再操作。'
-          : error instanceof TypeError || error instanceof SyntaxError ? 'AI 状态读取失败，请确认本机服务正常后刷新。' : error.message;
+        this.freshUntil = 0;
+        this.error = error?.name === 'TimeoutError'
+          ? '读取 AI 状态超时，请点击刷新重试。'
+          : error instanceof TypeError || error instanceof SyntaxError
+            ? '无法读取 AI 状态，请确认本机服务正常后刷新。'
+            : error.message;
         return null;
       } finally {
         this.loading = false;

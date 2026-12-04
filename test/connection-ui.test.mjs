@@ -2,8 +2,7 @@ import { beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 // 全部是合成状态；直接导入共享类，不创建 DOM、不访问服务或真实数据。
-const CHECKED_AT = '2026-10-29T12:00:00+08:00';
-const PRICE_UNTIL = '2026-10-29T12:01:00+08:00';
+const CHECKED_AT = '2026-12-03T12:00:00+08:00';
 let AiConnectionStatus;
 
 function replaceGlobal(name, value) {
@@ -16,17 +15,33 @@ function replaceGlobal(name, value) {
 }
 
 function statusData({
-  code = 'ready', configured = code !== 'not_configured',
-  budget = { limitCny: 1, reservedCny: 0.3, remainingCny: 0.7, attempts: 6 },
-  checkedAt = CHECKED_AT, priceCheckedUntil = PRICE_UNTIL
+  code = 'ready',
+  configured = code !== 'not_configured',
+  usageSummary = {
+    mode: 'daily_guard',
+    dayKey: '2026-12-03',
+    dailyLimitCny: 5,
+    todaySpentCny: 0.02,
+    todayRemainingCny: 4.98,
+    todayAttempts: 2,
+    totalSpentCny: 0.15,
+    totalAttempts: 10,
+    unlimited: false,
+  },
+  checkedAt = CHECKED_AT,
 } = {}) {
   return {
-    provider: 'DeepSeek', model: 'deepseek-flash', configured, budget,
+    provider: 'DeepSeek',
+    model: 'deepseek-flash',
+    configured,
+    usageSummary,
     availability: {
-      code, message: `合成测试：${code}，仅检查本机保护。`,
-      canGenerateDraft: code === 'ready', remoteChecked: false,
-      checkedAt, priceCheckedUntil
-    }
+      code,
+      message: `合成测试：${code}，仅检查本机护栏。`,
+      canGenerateDraft: code === 'ready',
+      remoteChecked: false,
+      checkedAt,
+    },
   };
 }
 
@@ -52,7 +67,7 @@ function fixture(t) {
       timers.set(id, { callback, at: now + delay });
       return id;
     },
-    clearTimeout(id) { timers.delete(id); }
+    clearTimeout(id) { timers.delete(id); },
   };
   const restoreWindow = replaceGlobal('window', fakeWindow);
   let fetchMock;
@@ -73,14 +88,18 @@ function fixture(t) {
   t.mock.method(Date, 'now', () => wallNow);
   t.mock.method(fakeWindow, 'setTimeout');
   t.mock.method(fakeWindow, 'clearTimeout');
-  // 避免 AbortSignal.timeout 建立真实计时器；超时异常由测试显式注入。
   t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
   fetchMock = t.mock.method(globalThis, 'fetch', (...args) => reply(...args));
   const views = [];
   const onChange = t.mock.fn(() => { views.push(connection.view()); });
   const connection = new AiConnectionStatus(onChange);
   return {
-    connection, onChange, views, timers, window: fakeWindow, fetch: fetchMock,
+    connection,
+    onChange,
+    views,
+    timers,
+    window: fakeWindow,
+    fetch: fetchMock,
     replyWith(handler) { reply = handler; },
     setWallNow(value) { wallNow = value; },
     advance(milliseconds) {
@@ -97,7 +116,7 @@ function fixture(t) {
         timer.callback();
       }
       now = target;
-    }
+    },
   };
 }
 
@@ -107,11 +126,10 @@ function assertUnknown(connection) {
   assert.equal(view.fresh, false);
   assert.equal(view.canGenerateDraft, false);
   assert.equal(view.label, 'AI状态未知 · 已禁用');
-  assert.equal(view.budget, null);
+  assert.equal(view.usageSummary, null);
   assert.ok(view.reason.length > 0);
 }
 
-// 全局替身只用于本 worker，并逐个测试恢复；禁止并发修改这些全局对象。
 describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () => {
   beforeEach(async t => {
     if (AiConnectionStatus) return;
@@ -129,7 +147,7 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     }
   });
 
-  test('初始禁用；ready 仅表示本机允许尝试，远端仍未验证', async t => {
+  test('初始禁用；ready 仅表示本机护栏就绪，远端仍未验证', async t => {
     const f = fixture(t);
     assertUnknown(f.connection);
     const data = await f.connection.refresh();
@@ -137,9 +155,9 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     assert.equal(data.availability.remoteChecked, false);
     assert.equal(view.fresh, true);
     assert.equal(view.canGenerateDraft, true);
-    assert.equal(view.label, 'AI可尝试 · 未实时验证远端');
+    assert.equal(view.label, 'AI可尝试 · 本机护栏就绪');
     assert.equal(view.reason, data.availability.message);
-    assert.match(view.times, /本机检查：.*价格核验到期：.*北京时间 UTC\+8/);
+    assert.match(view.times, /本机检查：.*00:00 自动重置/);
     assert.equal(f.views[0].canGenerateDraft, false, '读取期间必须禁用');
     assert.equal(f.views.at(-1).canGenerateDraft, true);
     assert.equal(f.fetch.mock.callCount(), 1);
@@ -149,15 +167,13 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     const f = fixture(t);
     const cases = [
       ['not_configured', 'AI未配置'],
-      ['price_expired', 'AI暂停 · 价格核验已到期'],
-      ['budget_exhausted', 'AI暂停 · 测试额度已耗尽'],
-      ['budget_insufficient', 'AI暂停 · 额度不足一轮起草'],
+      ['daily_limit_reached', 'AI暂停 · 已达今日防刷上限'],
       ['usage_paused', 'AI暂停 · 用量保护'],
       ['request_locked', 'AI暂停 · 请求锁定'],
-      ['budget_unreadable', 'AI暂停 · 预算不可读']
+      ['usage_unreadable', 'AI暂停 · 用量记录不可读'],
     ];
     for (const [code, label] of cases) {
-      const data = statusData({ code, ...(code === 'budget_unreadable' ? { budget: null } : {}) });
+      const data = statusData({ code, ...(code === 'usage_unreadable' ? { usageSummary: null } : {}) });
       f.replyWith(async () => ok(data));
       assert.strictEqual(await f.connection.refresh(), data, code);
       const view = f.connection.view();
@@ -168,25 +184,23 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     }
   });
 
-  test('旧响应缺 availability 或字段格式错误时清除旧许可并显示未知', async t => {
+  test('响应缺 availability 或用量字段格式错误时清除旧许可并显示未知', async t => {
     const f = fixture(t);
     const malformed = [
-      ['旧版无 availability', data => { delete data.availability; }],
+      ['无 availability', data => { delete data.availability; }],
       ['配置类型错误', data => { data.configured = 'true'; }],
-      ['提供方错误', data => { data.provider = 'other'; }],
-      ['模型错误', data => { data.model = 'other'; }],
+      ['缺少 provider', data => { delete data.provider; }],
+      ['缺少 model', data => { delete data.model; }],
       ['未知状态', data => { data.availability.code = 'other'; }],
       ['ready 却不允许', data => { data.availability.canGenerateDraft = false; }],
       ['暂停却允许', data => { data.availability.code = 'request_locked'; }],
-      ['错误声称远端已验证', data => { data.availability.remoteChecked = true; }],
       ['没有原因', data => { data.availability.message = ' '; }],
-      ['检查时间无时区', data => { data.availability.checkedAt = '2026-10-29T12:00:00'; }],
-      ['到期时间错误', data => { data.availability.priceCheckedUntil = 'invalid'; }],
-      ['缺少预算', data => { delete data.budget; }],
-      ['负预算', data => { data.budget.remainingCny = -1; }],
-      ['非有限预算', data => { data.budget.remainingCny = Infinity; }],
-      ['ready 预算不可读', data => { data.budget = null; }],
-      ['ready 但未配置', data => { data.configured = false; }]
+      ['检查时间无时区', data => { data.availability.checkedAt = '2026-12-03T12:00:00'; }],
+      ['缺少用量摘要', data => { delete data.usageSummary; }],
+      ['负消费额', data => { data.usageSummary.todaySpentCny = -1; }],
+      ['非有限消费额', data => { data.usageSummary.todaySpentCny = Infinity; }],
+      ['ready 但用量不可读', data => { data.usageSummary = null; }],
+      ['ready 但未配置', data => { data.configured = false; }],
     ];
     for (const [name, mutate] of malformed) {
       f.replyWith(async () => ok(statusData()));
@@ -212,7 +226,7 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
       async () => ({ ok: true, json: async () => { throw new SyntaxError('synthetic invalid JSON'); } }),
       ...[403, 500].map(status => async () => ({ ok: false, status, json: rejectedJson })),
       async () => { throw new TypeError('synthetic network failure'); },
-      async () => { throw new DOMException('synthetic timeout', 'TimeoutError'); }
+      async () => { throw new DOMException('synthetic timeout', 'TimeoutError'); },
     ];
     for (const failure of failures) {
       f.replyWith(async () => ok(statusData()));
@@ -229,18 +243,23 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     assert.match(f.connection.view().reason, /超时/);
   });
 
-  test('budget:null 保持不可读，不能伪装成数值为 0 的预算', async t => {
+  test('usageSummary:null 保持不可读，与正常 0 消费区分开', async t => {
     const f = fixture(t);
-    f.replyWith(async () => ok(statusData({ code: 'budget_unreadable', budget: null })));
+    f.replyWith(async () => ok(statusData({ code: 'usage_unreadable', usageSummary: null })));
     const data = await f.connection.refresh();
-    assert.equal(data.budget, null);
-    assert.equal(f.connection.view().budget, null);
+    assert.equal(data.usageSummary, null);
+    assert.equal(f.connection.view().usageSummary, null);
     assert.equal(f.connection.view().canGenerateDraft, false);
-    assert.match(f.connection.view().label, /预算不可读/);
-    const zero = { limitCny: 1, reservedCny: 1, remainingCny: 0, attempts: 20 };
-    f.replyWith(async () => ok(statusData({ code: 'budget_exhausted', budget: zero })));
+    assert.match(f.connection.view().label, /不可读/);
+    const zero = {
+      mode: 'daily_guard', dayKey: '2026-12-03', dailyLimitCny: null,
+      todaySpentCny: 0, todayRemainingCny: null, todayAttempts: 0,
+      totalSpentCny: 0, totalAttempts: 0, unlimited: true,
+    };
+    f.replyWith(async () => ok(statusData({ code: 'ready', usageSummary: zero })));
     await f.connection.refresh();
-    assert.deepEqual(f.connection.view().budget, zero, '真实的零余额与未知预算必须可区分');
+    assert.deepEqual(f.connection.view().usageSummary, zero);
+    assert.equal(f.connection.view().canGenerateDraft, true);
   });
 
   test('30 秒失鲜使用单调时钟，系统时间前后跳变不延长许可', async t => {
@@ -261,29 +280,6 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     assert.equal(f.views.at(-1).canGenerateDraft, false, '到期定时器必须通知消费页面禁用');
     assert.equal(f.timers.size, 0);
     assert.equal(f.fetch.mock.callCount(), 1, '失鲜不得自动发起请求');
-  });
-
-  test('价格窗口从服务端 checkedAt 计算，到期临界点及之后立即禁止', async t => {
-    const f = fixture(t);
-    f.replyWith(async () => ok(statusData({ priceCheckedUntil: '2026-10-29T04:00:10Z' })));
-    await f.connection.refresh();
-    assert.equal(f.connection.view().canGenerateDraft, true, '不能使用偏离服务端的浏览器系统时间');
-    f.advance(9999);
-    assert.equal(f.connection.view().canGenerateDraft, true);
-    const notifications = f.onChange.mock.callCount();
-    f.advance(1);
-    assert.equal(f.connection.view().fresh, true, '此时尚未到 30 秒失鲜边界');
-    assert.equal(f.connection.view().canGenerateDraft, false);
-    assert.equal(f.connection.view().label, 'AI暂停 · 价格核验已到期');
-    assert.equal(f.onChange.mock.callCount(), notifications + 1);
-    assert.equal(f.views.at(-1).canGenerateDraft, false);
-    f.advance(1);
-    assert.equal(f.connection.view().canGenerateDraft, false);
-    for (const priceCheckedUntil of [CHECKED_AT, '2026-10-29T11:59:59+08:00']) {
-      f.replyWith(async () => ok(statusData({ priceCheckedUntil })));
-      await f.connection.refresh();
-      assert.equal(f.connection.view().canGenerateDraft, false, '已到期或过期的服务端窗口不得恢复许可');
-    }
   });
 
   test('GET 和 JSON 读取延迟均从 30 秒新鲜有效期中扣除', async t => {
@@ -307,28 +303,6 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     f.advance(1);
     assert.equal(f.connection.view().fresh, false, '有效期从请求开始计算，不从响应完成重新起算');
     assert.equal(f.connection.view().canGenerateDraft, false);
-  });
-
-  test('请求延迟扣除价格窗口，响应到达时窗口已过则直接禁用', async t => {
-    const f = fixture(t);
-    let response = deferred();
-    f.replyWith(() => response.promise);
-    let pending = f.connection.refresh();
-    f.advance(4000);
-    response.resolve(ok(statusData({ priceCheckedUntil: '2026-10-29T12:00:10+08:00' })));
-    await pending;
-    f.advance(5999);
-    assert.equal(f.connection.view().canGenerateDraft, true);
-    f.advance(1);
-    assert.equal(f.connection.view().canGenerateDraft, false);
-    response = deferred();
-    pending = f.connection.refresh();
-    f.advance(1500);
-    response.resolve(ok(statusData({ priceCheckedUntil: '2026-10-29T12:00:01+08:00' })));
-    await pending;
-    assert.equal(f.connection.view().fresh, true);
-    assert.equal(f.connection.view().canGenerateDraft, false, '不能从收到响应时重新获得一秒价格窗口');
-    assert.match(f.connection.view().label, /价格核验已到期/);
   });
 
   test('并发 refresh 共用同一 GET 和 Promise，等待新数据而非返回旧数据', async t => {

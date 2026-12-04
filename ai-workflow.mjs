@@ -36,8 +36,213 @@ function extractFocusSignals(focus) {
   return tokens.length ? tokens : termsOf(raw);
 }
 
-// 为大文档构造可读的规划视图：优先提取匹配焦点或分布在不同章节标题下的完整题目块，避免只截开头 55 字
-function buildStructuredExcerpt(source, focusSignals, maxChars) {
+const COMPARE_BOILERPLATE_RE = /\[章节：[^\]]+\]|\[近期已写参考\]|【(?:原题|简单思路|最终答案|LaTeX\s*源码|思路|答案|方法示例|适用边界)】/g;
+const COMPARE_NOISE_ZH_RE = /每日|一题|考研|专升本|高数|数学|微积分|积分|求|解|计算|必看|秒杀|技巧|解法|思路|步骤|例题|怎么|如何|试|整理|笔记|教程|方法/g;
+
+function normalizeCompareText(text) {
+  return String(text || '')
+    .replace(COMPARE_BOILERPLATE_RE, ' ')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripUnbalancedParens(expr) {
+  let out = expr.replace(/^[\s)]+/, '').replace(/[\s(]+$/, '');
+  while (out.startsWith('(') && out.endsWith(')')) {
+    let depth = 0;
+    let balancedOuter = true;
+    for (let i = 0; i < out.length - 1; i += 1) {
+      if (out[i] === '(') depth += 1;
+      else if (out[i] === ')') depth -= 1;
+      if (depth === 0) { balancedOuter = false; break; }
+    }
+    if (!balancedOuter) break;
+    out = out.slice(1, -1);
+  }
+  return out;
+}
+
+function extractFormulaTokens(cleanText) {
+  const formulas = new Set();
+  const compact = cleanText.replace(/\s+/g, '');
+  const matches = compact.match(/(?:[a-z0-9]+(?:\([a-z0-9+\-*/^_=√]+\))?|[()√∫]+)(?:[+\-*/^_=√]+[a-z0-9()√]+)+/g) || [];
+  for (const raw of matches) {
+    const cleaned = stripUnbalancedParens(raw.replace(/^[∫]+/, '').replace(/(?:dx|dy|dz|du|dt)$/g, ''));
+    if (cleaned.length >= 4 && !/^(1\/2|\+c|dx|dy|du)$/i.test(cleaned)) {
+      formulas.add(cleaned);
+    }
+  }
+  return formulas;
+}
+
+function buildCompareProfile(text) {
+  const clean = normalizeCompareText(text);
+  const formulas = extractFormulaTokens(clean);
+  const compact = clean.replace(/[\s，。！？、:：;；,.!?|｜()（）【】\[\]「」『』\-—_]+/g, '');
+  const ngrams = new Set();
+  for (let i = 0; i <= compact.length - 3; i += 1) ngrams.add(compact.slice(i, i + 3));
+  const substantiveZh = clean.replace(COMPARE_NOISE_ZH_RE, ' ');
+  const tokens = new Set();
+  const zhRuns = substantiveZh.match(/[\u4e00-\u9fff]+/g) || [];
+  for (const w of zhRuns) {
+    for (let i = 0; i < w.length - 1; i += 1) tokens.add(w.slice(i, i + 2));
+  }
+  for (const f of formulas) tokens.add(f);
+  return { clean, compact, ngrams, tokens, formulas };
+}
+
+function setIntersectionCount(a, b) {
+  if (!a.size || !b.size) return 0;
+  const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
+  let hits = 0;
+  for (const x of smaller) if (larger.has(x)) hits += 1;
+  return hits;
+}
+
+function computeProfileSimilarity(a, b, { asymmetric = false } = {}) {
+  if (!a?.compact || !b?.compact) return 0;
+  if (a.compact.length >= 16 && b.compact.length >= 16) {
+    const [shorter, longer] = a.compact.length <= b.compact.length ? [a.compact, b.compact] : [b.compact, a.compact];
+    if (longer.includes(shorter)) {
+      return Math.min(0.96, 0.75 + 0.21 * (shorter.length / longer.length));
+    }
+  }
+  const ngramHits = setIntersectionCount(a.ngrams, b.ngrams);
+  const tokenHits = setIntersectionCount(a.tokens, b.tokens);
+  const ngramScore = a.ngrams.size && b.ngrams.size
+    ? (asymmetric ? ngramHits / Math.min(a.ngrams.size, b.ngrams.size) : (2 * ngramHits) / (a.ngrams.size + b.ngrams.size))
+    : 0;
+  const tokenScore = a.tokens.size && b.tokens.size
+    ? (asymmetric ? tokenHits / Math.min(a.tokens.size, b.tokens.size) : (2 * tokenHits) / (a.tokens.size + b.tokens.size))
+    : 0;
+  const formulaShared = setIntersectionCount(a.formulas, b.formulas) > 0 ? 0.35 : 0;
+  return Math.min(0.95, 0.55 * ngramScore + 0.45 * tokenScore + formulaShared);
+}
+
+function plainBlockSnippet(text, maxChars = 100) {
+  return String(text || '').replace(/\[章节：[^\]]+\]\s*/g, '').replace(/\s+/g, ' ').trim().slice(0, maxChars);
+}
+
+// 出题前本地预处理：识别参评资料间的内容重叠，以及与活跃/已发布旧作的覆盖重合（已归档项不强拦）。
+export function analyzePlanningContext(pool, items = [], prioritizedPool = pool) {
+  const blockCache = new Map();
+  const getBlocks = source => {
+    if (blockCache.has(source.id)) return blockCache.get(source.id);
+    const rawBlocks = buildParentBlocks(source, { parentSize: 360 });
+    const built = (rawBlocks.length ? rawBlocks : [{ parentId: `${source.id}#p0`, heading: '', text: source.content || source.title || '' }])
+      .map(b => ({ ...b, sourceId: source.id, sourceTitle: source.title, profile: buildCompareProfile(`${source.title} ${b.text}`) }));
+    blockCache.set(source.id, built);
+    return built;
+  };
+
+  // 1. 跨资料片段重叠检测（Sources <-> Sources）
+  const pairBest = new Map();
+  const prioritizedSet = new Set(prioritizedPool.map(s => s.id));
+  for (const sA of prioritizedPool) {
+    const blocksA = getBlocks(sA);
+    for (const sB of pool) {
+      if (sA.id === sB.id) continue;
+      if (prioritizedSet.has(sB.id) && sA.id > sB.id) continue;
+      const blocksB = getBlocks(sB);
+      const pairKey = sA.id < sB.id ? `${sA.id}::${sB.id}` : `${sB.id}::${sA.id}`;
+      let best = pairBest.get(pairKey) || null;
+      for (const bA of blocksA) {
+        if (bA.profile.compact.length < 12) continue;
+        for (const bB of blocksB) {
+          if (bB.profile.compact.length < 12) continue;
+          const score = computeProfileSimilarity(bA.profile, bB.profile, { asymmetric: false });
+          if (score >= 0.45 && (!best || score > best.rawScore)) {
+            const first = sA.id <= sB.id ? { s: sA, b: bA } : { s: sB, b: bB };
+            const second = sA.id <= sB.id ? { s: sB, b: bB } : { s: sA, b: bA };
+            best = {
+              rawScore: score,
+              sourceAId: first.s.id,
+              sourceATitle: first.s.title,
+              sourceBId: second.s.id,
+              sourceBTitle: second.s.title,
+              similarity: Math.round(score * 100),
+              excerpt: plainBlockSnippet(first.b.text, 90),
+              partnerExcerpt: plainBlockSnippet(second.b.text, 90),
+            };
+          }
+        }
+      }
+      if (best) pairBest.set(pairKey, best);
+    }
+  }
+  const sourceOverlaps = [...pairBest.values()]
+    .sort((a, b) => b.rawScore - a.rawScore)
+    .slice(0, 8)
+    .map(({ rawScore: _raw, ...rest }) => rest);
+
+  // 2. 活跃未发布队列 + 已发布历史覆盖比对（不包含已归档内容）
+  const activeItems = (items || []).filter(item => !item.archived);
+  const coveredItemEntries = activeItems.map(item => {
+    const citations = Array.isArray(item.ai?.citations) ? item.ai.citations.map(c => c?.quote || '').filter(Boolean) : [];
+    const retrieved = Array.isArray(item.ai?.retrievedChunks) ? item.ai.retrievedChunks.map(c => c?.text || '').filter(Boolean) : [];
+    const summaryText = [item.title, item.angle, item.body?.slice(0, 1200), ...citations].filter(Boolean).join('\n');
+    const searchBlocks = [
+      buildCompareProfile([item.title, item.angle].filter(Boolean).join('\n')),
+      ...fragments([item.body, ...citations, ...retrieved].filter(Boolean).join('\n'))
+        .slice(0, 24)
+        .map(f => buildCompareProfile(f)),
+    ].filter(p => p.compact.length >= 8);
+    return {
+      id: item.id,
+      title: item.title,
+      status: item.status,
+      sourceIds: new Set(item.sourceIds || []),
+      coreExcerpt: plainBlockSnippet(item.angle || item.body || item.title, 90),
+      fullProfile: buildCompareProfile(summaryText),
+      subProfiles: searchBlocks.length ? searchBlocks : [buildCompareProfile(item.title)],
+    };
+  });
+
+  const coveredParentIds = new Set();
+  const avoidedByItem = new Map();
+  for (const source of prioritizedPool) {
+    for (const blk of getBlocks(source)) {
+      if (blk.profile.compact.length < 12) continue;
+      let bestHit = null;
+      for (const entry of coveredItemEntries) {
+        const directScore = computeProfileSimilarity(blk.profile, entry.fullProfile, { asymmetric: true });
+        let subScore = 0;
+        for (const sp of entry.subProfiles) {
+          const s = computeProfileSimilarity(blk.profile, sp, { asymmetric: false });
+          if (s > subScore) subScore = s;
+        }
+        const score = Math.max(directScore, subScore);
+        if (score >= 0.42 && (!bestHit || score > bestHit.rawScore)) {
+          bestHit = {
+            rawScore: score,
+            itemId: entry.id,
+            title: entry.title,
+            status: entry.status,
+            sourceId: source.id,
+            sourceTitle: source.title,
+            similarity: Math.round(score * 100),
+            excerpt: plainBlockSnippet(blk.text, 80),
+          };
+        }
+      }
+      if (bestHit) {
+        coveredParentIds.add(blk.parentId);
+        const prev = avoidedByItem.get(bestHit.itemId);
+        if (!prev || bestHit.rawScore > prev.rawScore) avoidedByItem.set(bestHit.itemId, bestHit);
+      }
+    }
+  }
+  const coveredAvoided = [...avoidedByItem.values()]
+    .sort((a, b) => b.rawScore - a.rawScore)
+    .slice(0, 8)
+    .map(({ rawScore: _raw, ...rest }) => rest);
+
+  return { sourceOverlaps, coveredAvoided, coveredParentIds, coveredItemEntries };
+}
+
+// 为大文档构造可读的规划视图：优先提取匹配焦点且尚未被历史写过的新鲜章节块，再降权回退到已写参考。
+function buildStructuredExcerpt(source, focusSignals, maxChars, coveredParentIds = null) {
   const content = String(source.content || '').trim();
   if (content.length <= maxChars) return content;
   const blocks = buildParentBlocks(source, { parentSize: Math.min(maxChars, 480) });
@@ -46,13 +251,19 @@ function buildStructuredExcerpt(source, focusSignals, maxChars) {
   let chosen = [];
   if (focusSignals.length) {
     chosen = scoreBm25Items(blocks, focusSignals, b => b.text, () => source.title)
-      .sort((a, b) => b.score - a.score || a.idx - b.idx);
+      .sort((a, b) => {
+        const covA = coveredParentIds?.has(a.parentId) ? 1 : 0;
+        const covB = coveredParentIds?.has(b.parentId) ? 1 : 0;
+        return covA - covB || b.score - a.score || a.idx - b.idx;
+      });
   }
   if (!chosen.length) {
-    // 无关键词焦点时跨段落均匀采样不同章节/题目，避免 4000 字题库只看见第 1 题
-    const step = blocks.length > 4 ? Math.max(1, Math.floor(blocks.length / 4)) : 1;
-    for (let i = 0; i < blocks.length && chosen.length < 4; i += step) {
-      chosen.push(blocks[i]);
+    // 优先把未被历史写过/发过的新鲜区块排在前面采样（类 MMR 新颖度保留），不够再补充已写参考
+    const uncovered = coveredParentIds?.size ? blocks.filter(b => !coveredParentIds.has(b.parentId)) : blocks;
+    const samplePool = uncovered.length ? uncovered : blocks;
+    const step = samplePool.length > 4 ? Math.max(1, Math.floor(samplePool.length / 4)) : 1;
+    for (let i = 0; i < samplePool.length && chosen.length < 4; i += step) {
+      chosen.push(samplePool[i]);
     }
   }
 
@@ -62,8 +273,9 @@ function buildStructuredExcerpt(source, focusSignals, maxChars) {
     const idx = blk.idx ?? blocks.indexOf(blk);
     if (seen.has(idx)) continue;
     seen.add(idx);
-    const piece = String(blk.text || '').trim();
-    if (!piece) continue;
+    const rawPiece = String(blk.text || '').trim();
+    if (!rawPiece) continue;
+    const piece = coveredParentIds?.has(blk.parentId) ? `[近期已写参考]\n${rawPiece}` : rawPiece;
     const candidate = out ? `${out}\n---\n${piece}` : piece;
     if (candidate.length > maxChars) {
       if (!out) out = piece.slice(0, maxChars);
@@ -550,6 +762,17 @@ function packDraftContext(sources, boundSources, queries) {
   return { selected, selectedChunks: packedChunks };
 }
 
+function assertAiReady(ai) {
+  const connection = ai.status();
+  if (!connection?.usageSummary && !connection?.budget) {
+    throw new InputError('无法读取可靠的 AI 用量状态，已停止生成；请先检查本地记录。');
+  }
+  if (connection.availability && !connection.availability.canGenerateDraft) {
+    throw new InputError(connection.availability.message);
+  }
+  return connection;
+}
+
 export async function generateAiDraft(ai, state, item) {
   if (item.status === 'published') throw new InputError('已发布内容不能由 AI 覆盖。');
   if (!state.sources.length) {
@@ -563,15 +786,7 @@ export async function generateAiDraft(ai, state, item) {
     : [];
   const hasBoundSources = boundSources.length > 0;
 
-  const connection = ai.status();
-  if (!connection.budget) throw new InputError('无法读取可靠的测试预算，已停止生成；请人工核对账本，不要重置额度。');
-  const minBudgetCny = hasBoundSources ? 0.05 : 0.1;
-  if (connection.budget.remainingCny < minBudgetCny) {
-    throw new InputError(hasBoundSources
-      ? '剩余测试额度不足单次起草所需的 ¥0.05 保守预留，已停止生成。'
-      : '剩余测试额度不足两次请求的保守预算，已停止生成。');
-  }
-  if (connection.availability && !connection.availability.canGenerateDraft) throw new InputError(connection.availability.message);
+  assertAiReady(ai);
 
   const base = {
     audience: state.profile.audience.slice(0, 160),
@@ -629,7 +844,8 @@ export async function generateAiDraft(ai, state, item) {
   try { result = JSON.parse(second.message.content); } catch { throw new InputError('模型草稿格式不是有效 JSON，没有覆盖现有内容。'); }
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw new InputError('模型草稿结构无效，没有覆盖现有内容。');
 
-  const usage = first ? [first.usage, second.usage] : [second.usage];
+  const usage = (first ? [first.usage, second.usage] : [second.usage])
+    .map(({ promptTokens, completionTokens, totalTokens }) => ({ promptTokens, completionTokens, totalTokens }));
   const requestIds = first ? [first.requestId, second.requestId] : [second.requestId];
   const trace = [
     {
@@ -745,10 +961,7 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
       },
     });
   }
-  const connection = ai.status();
-  if (!connection.budget) throw new InputError('无法读取可靠的测试预算，已停止规划；请人工核对账本。');
-  if (connection.budget.remainingCny < 0.05) throw new InputError('剩余测试额度不足单次规划的保守预算，已停止规划。');
-  if (connection.availability && !connection.availability.canGenerateDraft) throw new InputError(connection.availability.message);
+  assertAiReady(ai);
 
   const usedCounts = new Map();
   for (const item of state.items) {
@@ -792,9 +1005,11 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
     ? scoredByFocus.slice(0, 10)
     : [...pool].sort((a, b) => (usedCounts.get(a.id) || 0) - (usedCounts.get(b.id) || 0)).slice(0, 20);
 
-  // 动态上下文窗口：在 6800 字节内优先把少而精的高优资料完整喂给模型，避免 55 字截断后瞎编空气题
+  const { sourceOverlaps, coveredAvoided, coveredParentIds, coveredItemEntries } = analyzePlanningContext(pool, state.items || [], prioritizedPool);
+
+  // 动态上下文窗口：在 6400 字节内优先把少而精的高优未写过资料喂给模型，为避重与重叠线索留出空间
   const materialsSummary = [];
-  const totalBudgetBytes = 6800;
+  const totalBudgetBytes = 6400;
   let summaryBytes = 0;
   const totalItems = prioritizedPool.length;
   for (let i = 0; i < totalItems; i += 1) {
@@ -805,7 +1020,7 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
     const maxExcerptChars = hasFocus
       ? Math.min(2400, Math.max(220, Math.floor(availableBytes / 3)))
       : Math.min(900, Math.max(120, Math.floor(availableBytes / Math.min(remainingCount, 4) / 2.6)));
-    const excerpt = buildStructuredExcerpt(s, focusSignals, maxExcerptChars);
+    const excerpt = buildStructuredExcerpt(s, focusSignals, maxExcerptChars, coveredParentIds);
     const entry = {
       id: s.id,
       title: s.title.slice(0, 80),
@@ -817,7 +1032,26 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
     summaryBytes += entryBytes;
   }
 
-  const existingTitles = state.items.map(item => item.title);
+  const coveredHistory = coveredItemEntries.slice(0, 15).map(entry => ({
+    title: entry.title.slice(0, 60),
+    status: entry.status,
+    coveredSummary: entry.coreExcerpt.slice(0, 80),
+  }));
+  const overlapHints = (sourceOverlaps.length || coveredAvoided.length)
+    ? {
+        overlappingSources: sourceOverlaps.slice(0, 5).map(o => ({
+          pair: `${o.sourceATitle} ↔ ${o.sourceBTitle}`,
+          similarityPct: o.similarity,
+          snippet: o.excerpt.slice(0, 70),
+        })),
+        coveredMaterialsToAvoid: coveredAvoided.slice(0, 5).map(a => ({
+          existingTitle: a.title.slice(0, 60),
+          status: a.status,
+          sourceTitle: a.sourceTitle.slice(0, 50),
+          snippet: a.excerpt.slice(0, 70),
+        })),
+      }
+    : null;
 
   const reportSummary = report(state);
   const recentPerformance = reportSummary.measuredCount > 0
@@ -841,25 +1075,43 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
     '只返回一个JSON对象，字段严格为：',
     '{"status":"plan"或"needs_materials","reason":"规划思路或资料不足说明，不超过200字","missing":["资料不足时列出最需要补充的1到4类资料名称"],"candidates":[{"title":"中文标题，不超过30字","angle":"切入角度，写明具体选用哪条真实资料或原题及讲法，不超过150字","reason":"为什么适合本周目标与受众，不超过150字","estimatedMinutes":20到60之间的整数,"sourceIds":["引用的资料id"]}]}。',
     `请严格生成 ${targetCount} 个候选选题（candidates 数组长度必须等于 ${targetCount}，不要固定返回3条）；所有 candidates 的 estimatedMinutes 之和必须小于或等于 ${budget}（如预算较紧，每篇可设20到40分钟以凑足数量）。`,
-    '严格依据正文出题：所选每个选题的标题和 angle 必须直接对应你在 availableMaterials 正文中实际看到的真实原题、原案例或原知识点，严禁凭空编造、举例、虚构未出现在正文中的例题或错用与资料不一致的编号（如自创 #06 等序号）；不得重复已有选题；sourceIds 只能来自且必须匹配所选内容的真实资料 id。',
+    '严格依据正文出题：所选每个选题的标题和 angle 必须直接对应你在 availableMaterials 正文中实际看到的真实原题、原案例或原知识点，严禁凭空编造、举例、虚构未出现在正文中的例题或错用与资料不一致的编号（如自创 #06 等序号）；sourceIds 只能来自且必须匹配所选内容的真实资料 id。',
+    '防重与重叠处理原则：务必避开 coveredHistory 中已写过或已发布的同类原题与主题，不要把不同资料中重叠收录的同一题当作新题反复推荐；优先选择 availableMaterials 里未标[近期已写参考]的新鲜内容；若新素材确实不足凑满条数，才可从“合集复盘/易错总结/换视角延伸”切入补足并在 angle 中明确注明关联哪篇旧作。',
     ...(cleanFocus ? ['用户额外指定了本轮选题要求 userRequirement，请务必严格围绕该范围/方向从 availableMaterials 实际存在的正文里挑选出题；若仅有少量擦边提及、缺乏完整可写的实体内容或核心依据，必须返回 status="needs_materials"，在 reason 和 missing 中写清具体还缺什么资料。'] : []),
     ...(recentPerformance ? ['若提供了 recentPerformance（已发布内容的历史互动反馈），请将其作为选题方向延展参考并在 reason 中说明，但不得因果断言或承诺涨粉。'] : []),
     '若资料与受众定位完全无关，返回 status="needs_materials" 并说明缺什么。不要Markdown代码块。',
   ].join('');
 
   const system = `你是一人公司内容运营的选题规划智能体。负责根据创作者定位、受众痛点、时间预算、用户本轮需求、历史反馈与本地已有资料，精准规划 ${targetCount} 个高质量图文选题建议。只返回规定的JSON。`;
-  const user = JSON.stringify({
+  const buildUserPayload = (historySlice, hintsObj, materialsSlice) => JSON.stringify({
     audience: state.profile.audience.slice(0, 160),
     positioning: state.profile.positioning.slice(0, 220),
     tone: state.profile.tone.slice(0, 120),
     requestedCount: targetCount,
     remainingMinutes: budget,
     ...(cleanFocus ? { userRequirement: cleanFocus } : {}),
-    existingTitles: existingTitles.slice(0, 20),
-    availableMaterials: materialsSummary,
+    coveredHistory: historySlice,
+    ...(hintsObj ? { overlapHints: hintsObj } : {}),
+    availableMaterials: materialsSlice,
     ...(recentPerformance ? { recentPerformance } : {}),
     output: planPrompt,
   });
+
+  let historyForPrompt = coveredHistory;
+  let hintsForPrompt = overlapHints;
+  let user = buildUserPayload(historyForPrompt, hintsForPrompt, materialsSummary);
+  // 若多字节中文较多导致整包接近 12000 字节上限，优先裁减扩展提示保留核心资料正文，不触发费用护栏拒单。
+  if (Buffer.byteLength(user, 'utf8') > 10600 && hintsForPrompt) {
+    hintsForPrompt = {
+      overlappingSources: hintsForPrompt.overlappingSources.slice(0, 2),
+      coveredMaterialsToAvoid: hintsForPrompt.coveredMaterialsToAvoid.slice(0, 2),
+    };
+    user = buildUserPayload(historyForPrompt, hintsForPrompt, materialsSummary);
+  }
+  if (Buffer.byteLength(user, 'utf8') > 10600) {
+    historyForPrompt = historyForPrompt.slice(0, 8).map(h => ({ title: h.title, status: h.status }));
+    user = buildUserPayload(historyForPrompt, null, materialsSummary);
+  }
 
   const response = await ai.chat([
     { role: 'system', content: system },
@@ -917,12 +1169,47 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
     if (!title || title.length > 100 || !angle || !reason) {
       throw new InputError('候选选题缺少必要字段或超出长度限制。');
     }
+
+    // 程序化复核候选是否撞车旧作，以及是否命中存在内容重叠的跨资料来源
+    const candProfile = buildCompareProfile(`${title}\n${angle}`);
+    const candTitleProfile = buildCompareProfile(title);
+    const similarItems = [];
+    for (const entry of coveredItemEntries) {
+      const fullScore = computeProfileSimilarity(candProfile, entry.fullProfile, { asymmetric: true });
+      let subScore = 0;
+      for (const sp of entry.subProfiles) {
+        const s = computeProfileSimilarity(candProfile, sp, { asymmetric: false });
+        if (s > subScore) subScore = s;
+      }
+      const exactTitle = candTitleProfile.compact && candTitleProfile.compact === buildCompareProfile(entry.title).compact ? 1 : 0;
+      const bestScore = Math.max(fullScore, subScore, exactTitle);
+      if (bestScore >= 0.42) {
+        similarItems.push({
+          id: entry.id,
+          title: entry.title,
+          status: entry.status,
+          similarity: Math.round(bestScore * 100),
+        });
+      }
+    }
+    similarItems.sort((a, b) => b.similarity - a.similarity);
+
+    const candSourceSet = new Set(sourceIds);
+    const overlappingSources = sourceOverlaps
+      .filter(ov => candSourceSet.has(ov.sourceAId) || candSourceSet.has(ov.sourceBId))
+      .slice(0, 3);
+
     validatedCandidates.push({
       title,
       angle,
       reason,
       estimatedMinutes,
       sourceIds,
+      overlapInfo: {
+        duplicateRisk: similarItems.length > 0,
+        similarItems: similarItems.slice(0, 2),
+        overlappingSources,
+      },
     });
     if (validatedCandidates.length >= targetCount) break;
   }
@@ -933,6 +1220,11 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
     totalMinutes,
     remainingMinutes: budget,
     reason: typeof result.reason === 'string' ? result.reason.trim() : '',
+    overlapReport: {
+      sourceOverlaps,
+      coveredAvoided,
+      hasDuplicateCandidates: validatedCandidates.some(cand => cand.overlapInfo.duplicateRisk),
+    },
     usage: response.usage,
     requestId: response.requestId,
   };
@@ -944,10 +1236,7 @@ export async function evaluateInspiration(ai, state, { idea } = {}) {
   }
   const cleanIdea = idea.trim();
 
-  const connection = ai.status();
-  if (!connection.budget) throw new InputError('无法读取可靠的测试预算，已停止生成；请人工核对账本，不要重置额度。');
-  if (connection.budget.remainingCny < 0.05) throw new InputError('剩余测试额度不足灵感诊断所需的保守预算，已停止。');
-  if (connection.availability && !connection.availability.canGenerateDraft) throw new InputError(connection.availability.message);
+  assertAiReady(ai);
 
   const pool = state.sources || [];
   const sourcesSet = new Set(pool.map(s => s.id));
@@ -1020,10 +1309,7 @@ export async function verifyDraftAgainstSources(ai, state, item) {
     throw new InputError('标题和正文不能为空。');
   }
 
-  const connection = ai.status();
-  if (!connection.budget) throw new InputError('无法读取可靠的测试预算，已停止核查；请人工核对账本。');
-  if (connection.budget.remainingCny < 0.05) throw new InputError('剩余测试额度不足单次核查的保守预算，已停止核查。');
-  if (connection.availability && !connection.availability.canGenerateDraft) throw new InputError(connection.availability.message);
+  assertAiReady(ai);
 
   const userSources = (state.sources || []).filter(s => s.kind === 'user');
   const pool = userSources.length ? userSources : (state.sources || []);
