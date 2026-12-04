@@ -2,7 +2,14 @@
   <n-config-provider :theme-overrides="iosThemeOverrides" :locale="zhCN" :date-locale="dateZhCN">
     <a class="skip-link" href="#main-content">跳到主要内容</a>
 
-    <div class="app-layout">
+    <div v-if="wb.bootLoading.value" id="boot-state" class="ios-card" style="max-width:440px;margin:60px auto;text-align:center;" role="status">
+      <n-spin size="medium" />
+      <p class="muted-label">正在读取工作台环境…</p>
+    </div>
+
+    <AuthPage v-else-if="wb.authRequired.value" :wb="wb" />
+
+    <div v-else class="app-layout">
       <SidebarNav
         :active-page="wb.page.value"
         :collapsed="wb.sidebarCollapsed.value"
@@ -12,12 +19,7 @@
       />
 
       <main id="main-content" class="main-content" tabindex="-1" :aria-busy="wb.busy.value ? 'true' : undefined">
-        <div v-if="wb.bootLoading.value" id="boot-state" class="ios-card" style="max-width:440px;margin:60px auto;text-align:center;" role="status">
-          <n-spin size="medium" />
-          <p class="muted-label">正在读取本机内容工作台…</p>
-        </div>
-
-        <div v-else-if="wb.bootError.value" id="boot-error" class="ios-card" style="max-width:520px;margin:48px auto;">
+        <div v-if="wb.bootError.value" id="boot-error" class="ios-card" style="max-width:520px;margin:48px auto;">
           <strong style="font-size:16px;">无法读取工作台数据</strong>
           <p id="boot-error-message" class="muted-label" style="color:#48484a;">{{ wb.bootError.value }}</p>
           <div>
@@ -36,7 +38,44 @@
       </main>
     </div>
 
-    <SettingsModal :wb="wb" />
+    <SettingsModal v-if="!wb.authRequired.value" :wb="wb" />
+
+    <n-modal
+      :show="wb.confirmModal.show"
+      :mask-closable="true"
+      :close-on-esc="true"
+      transform-origin="center"
+      @update:show="show => { if (!show) wb.resolveConfirm(false); }"
+    >
+      <div
+        id="confirm-dialog"
+        class="confirm-dialog-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-dialog-title"
+        aria-describedby="confirm-dialog-desc"
+      >
+        <h3 id="confirm-dialog-title" style="font-size:16px;font-weight:650;color:#1d1d1f;margin:0;">
+          {{ wb.confirmModal.title }}
+        </h3>
+        <p id="confirm-dialog-desc" style="font-size:13.5px;color:#48484a;line-height:1.6;margin:0;">
+          {{ wb.confirmModal.content }}
+        </p>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <n-button id="confirm-dialog-cancel" size="small" quaternary @click="wb.resolveConfirm(false)">
+            {{ wb.confirmModal.negativeText }}
+          </n-button>
+          <n-button
+            id="confirm-dialog-ok"
+            size="small"
+            :type="wb.confirmModal.type === 'error' ? 'error' : wb.confirmModal.type === 'warning' ? 'warning' : 'primary'"
+            @click="wb.resolveConfirm(true)"
+          >
+            {{ wb.confirmModal.positiveText }}
+          </n-button>
+        </div>
+      </div>
+    </n-modal>
 
     <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true">
       <div v-if="wb.toast.message" :key="wb.toast.key" class="ios-toast" :class="{ error: wb.toast.error }">
@@ -48,10 +87,11 @@
 
 <script setup>
 import { onMounted, onBeforeUnmount } from 'vue';
-import { NConfigProvider, NSpin, NButton, zhCN, dateZhCN } from 'naive-ui';
+import { NConfigProvider, NSpin, NButton, NModal, zhCN, dateZhCN } from 'naive-ui';
 import { iosThemeOverrides } from './theme.js';
 import { useWorkbench } from './composables/useWorkbench.js';
 import SidebarNav from './components/SidebarNav.vue';
+import AuthPage from './components/AuthPage.vue';
 import SettingsModal from './components/SettingsModal.vue';
 import PlanningPage from './pages/PlanningPage.vue';
 import IdeaPage from './pages/IdeaPage.vue';
@@ -62,8 +102,8 @@ import ReportPage from './pages/ReportPage.vue';
 
 const wb = useWorkbench();
 
-function onHashChange() {
-  if (!wb.navigate(wb.pageFromHash(), { updateHistory: false })) {
+async function onHashChange() {
+  if (!(await wb.navigate(wb.pageFromHash(), { updateHistory: false }))) {
     window.history.replaceState(null, '', `#${wb.page.value}`);
   }
 }
@@ -74,6 +114,7 @@ function onWindowFocus() {
 
 function onVisibilityChange() {
   if (document.hidden) wb.aiConnection.invalidate();
+  else if (!wb.busy.value) void wb.loadConnectionStatus();
 }
 
 function onBeforeUnload(event) {
@@ -84,7 +125,7 @@ function onBeforeUnload(event) {
 }
 
 function onKeyDown(event) {
-  if (event.key === 'Escape' && wb.settingsOpen.value) {
+  if (event.key === 'Escape' && wb.settingsOpen.value && !wb.confirmModal.show) {
     wb.closeSettings();
   }
 }
@@ -129,5 +170,19 @@ onBeforeUnmount(() => {
 
 .ios-toast.error {
   background: rgba(255, 36, 66, 0.95);
+}
+
+.confirm-dialog-card {
+  width: min(440px, 90vw);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 </style>

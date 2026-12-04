@@ -572,9 +572,9 @@ h1, h2, h3, p, ul, ol {
 /* 设置大弹窗内双栏 */
 .settings-modal-shell {
   display: grid;
-  grid-template-columns: 184px 1fr;
-  min-height: 460px;
-  max-height: 78vh;
+  grid-template-columns: 208px 1fr;
+  min-height: 560px;
+  max-height: 86vh;
   overflow: hidden;
 }
 

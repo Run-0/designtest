@@ -21,7 +21,8 @@
         />
       </div>
 
-      <div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <ModelSelector id="idea-model-selector" :wb="wb" size="medium" />
         <n-button id="diagnose-idea-btn" type="primary" :loading="wb.busy.value" :disabled="wb.busy.value" @click="diagnose">
           AI 诊断与评估
         </n-button>
@@ -55,6 +56,7 @@
 <script setup>
 import { ref, computed } from 'vue';
 import { NTabs, NTab, NInput, NButton, NTag } from 'naive-ui';
+import ModelSelector from '../components/ModelSelector.vue';
 
 const props = defineProps({
   wb: { type: Object, required: true },

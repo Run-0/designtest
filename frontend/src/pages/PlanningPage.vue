@@ -25,15 +25,17 @@
             :disabled="wb.busy.value"
           />
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;">
           <label class="sr-only" for="plan-count">生成数量</label>
-          <select id="plan-count" v-model.number="planCount" name="count" class="ios-native-select" :disabled="wb.busy.value">
-            <option :value="1">1 条</option>
-            <option :value="2">2 条</option>
-            <option :value="3">3 条</option>
-            <option :value="4">4 条</option>
-            <option :value="5">5 条</option>
-          </select>
+          <n-select
+            id="plan-count"
+            v-model:value="planCount"
+            :options="planCountOptions"
+            size="small"
+            style="width:88px;"
+            :disabled="wb.busy.value"
+          />
+          <ModelSelector id="plan-model-selector" :wb="wb" />
           <n-button id="ai-plan-btn" type="primary" size="small" :loading="wb.busy.value" :disabled="wb.busy.value" @click="triggerAiPlan">
             生成选题建议
           </n-button>
@@ -83,16 +85,61 @@
           <n-button id="ai-plan-close" quaternary size="small" @click="closeCandidates">收起</n-button>
         </div>
 
+        <div v-if="hasOverlapNotice" id="ai-plan-overlap-banner" class="overlap-banner" role="region" aria-label="知识库重叠与历史避重提示">
+          <div class="ios-header-row">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <n-tag id="ai-plan-overlap-badge" type="warning" size="small" round>{{ overlapBadgeText }}</n-tag>
+              <span style="font-size:13px;color:#48484a;">{{ overlapSummaryText }}</span>
+            </div>
+            <n-button id="toggle-overlap-details" quaternary size="tiny" @click="overlapExpanded = !overlapExpanded">
+              {{ overlapExpanded ? '收起对照' : '查看详情' }}
+            </n-button>
+          </div>
+
+          <div v-show="overlapExpanded" id="ai-plan-overlap-details" style="display:flex;flex-direction:column;gap:6px;margin-top:4px;padding-top:8px;border-top:1px solid rgba(250,173,20,0.2);">
+            <p v-for="(ov, i) in overlapReport.sourceOverlaps" :key="'ov-' + i" class="overlap-detail-line">
+              <strong>资料重叠（{{ ov.similarity }}%）：</strong>《{{ ov.sourceATitle }}》与《{{ ov.sourceBTitle }}》均包含相似片段「{{ ov.excerpt }}」
+            </p>
+            <p v-for="(av, i) in overlapReport.coveredAvoided" :key="'av-' + i" class="overlap-detail-line">
+              <strong>已写避重（{{ av.similarity }}%）：</strong>已优先避开与{{ statusLabel(av.status) }}「{{ av.title }}」重合的《{{ av.sourceTitle }}》片段「{{ av.excerpt }}」
+            </p>
+          </div>
+        </div>
+
         <div id="ai-plan-candidates" class="ios-list">
           <div
             v-for="(cand, idx) in candidates"
             :key="idx"
             class="candidate-card"
-            :class="{ selected: cand.checked }"
+            :class="{ selected: cand.checked, 'has-duplicate-risk': cand.overlapInfo?.duplicateRisk }"
           >
-            <div style="display:flex;align-items:center;gap:10px;font-size:15px;font-weight:600;">
+            <div style="display:flex;align-items:center;gap:10px;font-size:15px;font-weight:600;flex-wrap:wrap;">
               <input :id="'cand-' + idx" v-model="cand.checked" type="checkbox" class="ios-checkbox" />
               <label :for="'cand-' + idx" style="cursor:pointer;">{{ cand.title }}</label>
+            </div>
+            <div v-if="cand.overlapInfo?.duplicateRisk || cand.overlapInfo?.overlappingSources?.length" style="display:flex;flex-wrap:wrap;gap:6px;">
+              <n-tag
+                v-for="sim in (cand.overlapInfo?.similarItems || [])"
+                :key="sim.id"
+                size="small"
+                type="error"
+                round
+                :bordered="false"
+                class="cand-duplicate-tag"
+              >
+                疑似撞车：与{{ statusLabel(sim.status) }}「{{ sim.title }}」相似 {{ sim.similarity }}% · 已默认取消勾选
+              </n-tag>
+              <n-tag
+                v-for="ov in (cand.overlapInfo?.overlappingSources || [])"
+                :key="ov.sourceAId + '-' + ov.sourceBId"
+                size="small"
+                type="warning"
+                round
+                :bordered="false"
+                class="cand-overlap-source-tag"
+              >
+                资料重叠：{{ ov.sourceATitle }} ↔ {{ ov.sourceBTitle }}（{{ ov.similarity }}%）
+              </n-tag>
             </div>
             <p style="font-size:13.5px;color:#48484a;">{{ cand.angle }}</p>
             <p style="font-size:13px;color:#8e8e93;">{{ cand.reason }}</p>
@@ -208,8 +255,9 @@
 
 <script setup>
 import { ref, computed } from 'vue';
-import { NTabs, NTab, NInput, NButton, NTag, NEmpty } from 'naive-ui';
+import { NTabs, NTab, NInput, NButton, NTag, NEmpty, NSelect } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
+import ModelSelector from '../components/ModelSelector.vue';
 import { STATUS_META } from '../theme.js';
 import { formatNumber, sortNewest } from '../composables/useWorkbench.js';
 
@@ -219,6 +267,7 @@ const props = defineProps({
 
 const focusInput = ref('');
 const planCount = ref(3);
+const planCountOptions = [1, 2, 3, 4, 5].map(n => ({ label: `${n} 条`, value: n }));
 const planError = ref('');
 
 const manualOpen = ref(false);
@@ -229,6 +278,8 @@ const manualError = ref('');
 const candidates = ref([]);
 const planSummary = ref('');
 const adoptError = ref('');
+const overlapReport = ref(null);
+const overlapExpanded = ref(false);
 const gap = ref(null);
 
 const filter = ref('all');
@@ -255,6 +306,25 @@ const filterTabs = computed(() => {
 
 const visibleItems = computed(() => pendingItems.value.filter(i => filter.value === 'all' || i.status === filter.value));
 const selectedCount = computed(() => candidates.value.filter(c => c.checked).length);
+const hasOverlapNotice = computed(() => {
+  const rep = overlapReport.value;
+  return Boolean(rep && ((rep.sourceOverlaps?.length || 0) > 0 || (rep.coveredAvoided?.length || 0) > 0));
+});
+const overlapBadgeText = computed(() => {
+  const rep = overlapReport.value;
+  if (!rep) return '';
+  const parts = [];
+  if (rep.sourceOverlaps?.length) parts.push(`${rep.sourceOverlaps.length} 处资料重叠`);
+  if (rep.coveredAvoided?.length) parts.push(`${rep.coveredAvoided.length} 条历史避重`);
+  return parts.join(' · ') || '重叠检测提醒';
+});
+const overlapSummaryText = computed(() => {
+  const rep = overlapReport.value;
+  if (!rep) return '';
+  return rep.hasDuplicateCandidates
+    ? '已尽量避开已写/已发内容，仍有一部分候选与旧作重叠（已自动取消默认勾选）'
+    : '出题前已对交叉资料去重，并优先为您避开已写/已发内容';
+});
 
 const gapBadgeText = computed(() => {
   const g = gap.value;
@@ -323,6 +393,7 @@ function submitManualTopic() {
     manualOpen.value = false;
     const created = (props.wb.state.value?.items || []).filter(i => !existing.has(i.id));
     if (created.length) {
+      props.wb.studioDismissed.value = false;
       props.wb.selectedId.value = created[0].id;
       filter.value = 'all';
       props.wb.syncEditorFromCurrent(true);
@@ -339,12 +410,21 @@ function triggerAiPlan() {
     try {
       const res = await props.wb.request('/api/plan/ai-suggest', { method: 'POST', body: { count, focus } });
       planSummary.value = res.reason || '智能体推荐选题';
-      candidates.value = (res.candidates || []).map(c => ({ ...c, checked: true }));
+      overlapReport.value = res.overlapReport || null;
+      overlapExpanded.value = false;
+      candidates.value = (res.candidates || []).map(c => ({ ...c, checked: !c.overlapInfo?.duplicateRisk }));
       adoptError.value = '';
-      props.wb.showToast(`已生成 ${candidates.value.length} 个建议选题`);
+      if (overlapReport.value?.hasDuplicateCandidates) {
+        props.wb.showToast(`已生成 ${candidates.value.length} 个建议；疑似撞车项已默认取消勾选`);
+      } else if (hasOverlapNotice.value) {
+        props.wb.showToast(`已生成 ${candidates.value.length} 个建议；已自动提示资料重叠与避重`);
+      } else {
+        props.wb.showToast(`已生成 ${candidates.value.length} 个建议选题`);
+      }
     } catch (error) {
       if (error?.code === 'needs_materials' && error.data?.gap) {
         candidates.value = [];
+        overlapReport.value = null;
         gap.value = error.data.gap;
         return;
       }
@@ -357,18 +437,25 @@ function triggerAiPlan() {
 
 function closeCandidates() {
   candidates.value = [];
+  overlapReport.value = null;
+  overlapExpanded.value = false;
   adoptError.value = '';
 }
 
 function confirmAdopt() {
-  const chosen = candidates.value.filter(c => c.checked).map(({ checked, ...rest }) => rest);
+  const chosen = candidates.value
+    .filter(c => c.checked)
+    .map(({ title, angle, reason, estimatedMinutes, sourceIds }) => ({ title, angle, reason, estimatedMinutes, sourceIds }));
   if (!chosen.length) return;
   const existing = new Set((props.wb.state.value?.items || []).map(i => i.id));
   props.wb.runAction(adoptError, async () => {
     await props.wb.writeState('/api/plan', 'POST', { items: chosen }, { editorRefresh: true });
     candidates.value = [];
+    overlapReport.value = null;
+    overlapExpanded.value = false;
     const created = (props.wb.state.value?.items || []).filter(i => !existing.has(i.id));
     if (created.length) {
+      props.wb.studioDismissed.value = false;
       props.wb.selectedId.value = created[0].id;
       filter.value = 'all';
       props.wb.syncEditorFromCurrent(true);
@@ -398,9 +485,15 @@ function onRowClick(event, id) {
   props.wb.openItem(id);
 }
 
-function deleteTopic(item) {
+async function deleteTopic(item) {
   if (props.wb.busy.value || item.status === 'published') return;
-  if (!window.confirm(`确定删除选题「${item.title}」吗？删除后不可恢复。`)) return;
+  const ok = await props.wb.confirmAction({
+    title: '删除选题',
+    content: `确定删除选题「${item.title}」吗？删除后不可恢复。`,
+    positiveText: '确认删除',
+    type: 'error',
+  });
+  if (!ok) return;
   props.wb.runAction(planError, async () => {
     await props.wb.writeState(`/api/items/${encodeURIComponent(item.id)}`, 'DELETE', {}, { editorRefresh: true });
     if (props.wb.selectedId.value === item.id) {
@@ -418,21 +511,6 @@ function deleteTopic(item) {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-}
-
-.ios-native-select {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  background: #ffffff;
-  font-size: 13px;
-  color: #1d1d1f;
-  outline: none;
-}
-
-.ios-native-select:focus {
-  border-color: #ff2442;
 }
 
 .ios-checkbox {
@@ -465,5 +543,26 @@ function deleteTopic(item) {
   background: #1d1d1f;
   color: #ffffff;
   border-color: #1d1d1f;
+}
+
+.overlap-banner {
+  background: rgba(250, 173, 20, 0.08);
+  border: 1px solid rgba(250, 173, 20, 0.28);
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.overlap-detail-line {
+  font-size: 12.5px;
+  color: #48484a;
+  line-height: 1.55;
+}
+
+.candidate-card.has-duplicate-risk {
+  border-color: rgba(255, 36, 66, 0.35);
+  background: #fffafa;
 }
 </style>

@@ -28,7 +28,7 @@
 
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <n-button size="small" secondary @click="copyFull(item)">复制正文</n-button>
-            <n-button size="small" quaternary @click="wb.openItem(item.id)">修改草稿</n-button>
+            <n-button class="edit-approved-draft-btn" size="small" quaternary @click="wb.openItem(item.id, { allowApproved: true })">修改草稿</n-button>
           </div>
 
           <form class="publish-register-bar" @submit.prevent="submitPublish(item.id)">

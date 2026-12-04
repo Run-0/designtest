@@ -72,18 +72,14 @@
           <form v-if="publishedItems.length" id="metrics-form" style="display:flex;flex-direction:column;gap:12px;" @submit.prevent="submitMetrics">
             <div>
               <label for="metrics-item" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">选择已发布内容</label>
-              <select
+              <n-select
                 id="metrics-item"
                 :value="selectedMetricsId"
-                name="itemId"
-                class="ios-native-select"
-                style="width:100%;"
-                required
+                :options="publishedSelectOptions"
                 :disabled="wb.busy.value"
-                @change="onMetricsItemChange"
-              >
-                <option v-for="item in publishedItems" :key="item.id" :value="item.id">{{ item.title }}</option>
-              </select>
+                placeholder="请选择已发布内容"
+                @update:value="onMetricsItemChange"
+              />
             </div>
 
             <div class="metrics-grid">
@@ -150,7 +146,7 @@
 
 <script setup>
 import { reactive, ref, computed, watch } from 'vue';
-import { NTabs, NTab, NButton } from 'naive-ui';
+import { NTabs, NTab, NButton, NSelect } from 'naive-ui';
 import { formatDate, formatNumber, formatRate, safeUrl, sortNewest } from '../composables/useWorkbench.js';
 
 const props = defineProps({
@@ -171,6 +167,11 @@ const publishedItems = computed(() => {
   const items = (props.wb.state.value?.items || []).filter(item => item.status === 'published');
   return sortNewest(items, 'publishedAt');
 });
+
+const publishedSelectOptions = computed(() => publishedItems.value.map(item => ({
+  label: item.title,
+  value: item.id,
+})));
 
 const selectedMetricsId = computed(() => {
   const list = publishedItems.value;
@@ -208,12 +209,16 @@ watch(metricsForm, () => {
   props.wb.metricsDirty.value = Boolean(metricsBaseline.value) && JSON.stringify(metricsForm) !== metricsBaseline.value;
 }, { deep: true });
 
-function onMetricsItemChange(event) {
-  if (props.wb.busy.value) return;
-  const nextId = event.target.value;
-  if (props.wb.metricsDirty.value && !window.confirm('当前指标未保存，确定切换？')) {
-    event.target.value = selectedMetricsId.value;
-    return;
+async function onMetricsItemChange(nextId) {
+  if (props.wb.busy.value || !nextId || nextId === selectedMetricsId.value) return;
+  if (props.wb.metricsDirty.value) {
+    const ok = await props.wb.confirmAction({
+      title: '切换复盘内容',
+      content: '当前指标有尚未保存的修改，切换将丢失输入，确定切换吗？',
+      positiveText: '确认切换',
+      type: 'warning',
+    });
+    if (!ok) return;
   }
   fillMetrics(nextId);
 }
@@ -223,9 +228,9 @@ function onHistoryRowClick(event, id) {
   props.wb.openItem(id, { allowPublished: true });
 }
 
-function jumpToMetrics(id) {
+async function jumpToMetrics(id) {
   if (props.wb.busy.value) return;
-  if (!props.wb.navigate('report')) return;
+  if (!(await props.wb.navigate('report'))) return;
   fillMetrics(id);
   window.setTimeout(() => document.getElementById('m-views')?.focus(), 0);
 }
@@ -254,7 +259,6 @@ function submitMetrics() {
 </script>
 
 <style scoped>
-.ios-native-select,
 .ios-num-input {
   width: 100%;
   height: 34px;
@@ -267,7 +271,6 @@ function submitMetrics() {
   outline: none;
 }
 
-.ios-native-select:focus,
 .ios-num-input:focus {
   border-color: #ff2442;
 }

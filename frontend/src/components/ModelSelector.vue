@@ -1,0 +1,120 @@
+<template>
+  <n-select
+    :id="id"
+    :value="selectedValue"
+    :options="groupedOptions"
+    :size="size"
+    filterable
+    tag
+    :disabled="disabled || wb.busy.value"
+    :consistent-menu-width="false"
+    :placeholder="placeholderText"
+    class="workspace-model-select"
+    @update:value="onSelectModel"
+  >
+    <template #empty>
+      <div style="padding:8px 10px;text-align:center;">
+        <p class="muted-label" style="margin:0 0 6px;">尚未配置可用的模型渠道</p>
+        <n-button size="tiny" type="primary" secondary @click="wb.openSettings('ai')">去设置配置渠道</n-button>
+      </div>
+    </template>
+    <template #action>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px;">
+        <n-button quaternary size="tiny" :disabled="wb.busy.value || !hasReadyProvider" @click="refreshModels">
+          ↻ 刷新模型列表
+        </n-button>
+        <n-button quaternary size="tiny" type="primary" @click="wb.openSettings('ai')">
+          管理渠道...
+        </n-button>
+      </div>
+    </template>
+  </n-select>
+</template>
+
+<script setup>
+import { computed } from 'vue';
+import { NSelect, NButton } from 'naive-ui';
+
+const props = defineProps({
+  wb: { type: Object, required: true },
+  size: { type: String, default: 'small' },
+  disabled: { type: Boolean, default: false },
+  id: { type: String, default: undefined },
+});
+
+const readyProviders = computed(() => {
+  const list = props.wb.connectionData.value?.providers;
+  return Array.isArray(list) ? list.filter(p => p.hasKey) : [];
+});
+
+const hasReadyProvider = computed(() => readyProviders.value.length > 0);
+
+const activeProviderId = computed(() => {
+  const data = props.wb.connectionData.value;
+  if (data?.providerId && readyProviders.value.some(p => p.id === data.providerId)) {
+    return data.providerId;
+  }
+  return readyProviders.value[0]?.id || null;
+});
+
+const selectedValue = computed(() => {
+  const data = props.wb.connectionData.value;
+  if (!hasReadyProvider.value || !activeProviderId.value || !data?.model) return null;
+  return `${activeProviderId.value}::${data.model}`;
+});
+
+const placeholderText = computed(() => (hasReadyProvider.value ? '选择或输入模型 ID' : '去配置模型渠道'));
+
+const groupedOptions = computed(() => {
+  return readyProviders.value.map(p => {
+    const models = Array.isArray(p.models) ? p.models : [];
+    const currentInThis = p.id === activeProviderId.value ? props.wb.connectionData.value?.model : null;
+    const merged = currentInThis && !models.includes(currentInThis) ? [currentInThis, ...models] : models;
+    return {
+      type: 'group',
+      label: p.name,
+      key: `group-${p.id}`,
+      children: merged.map(m => ({
+        label: `${p.name} · ${m}`,
+        value: `${p.id}::${m}`,
+      })),
+    };
+  });
+});
+
+async function onSelectModel(rawValue) {
+  if (typeof rawValue !== 'string' || !rawValue.trim()) return;
+  let providerId = activeProviderId.value;
+  let model = rawValue.trim();
+  const sepIdx = model.indexOf('::');
+  if (sepIdx > 0) {
+    providerId = model.slice(0, sepIdx);
+    model = model.slice(sepIdx + 2);
+  }
+  if (!providerId) {
+    props.wb.openSettings('ai');
+    return;
+  }
+  if (!model) return;
+  await props.wb.selectActiveModel(providerId, model);
+}
+
+async function refreshModels() {
+  if (!activeProviderId.value) return;
+  await props.wb.syncProviderModels(activeProviderId.value);
+}
+</script>
+
+<style scoped>
+.workspace-model-select {
+  min-width: 140px;
+  max-width: 192px;
+}
+
+@media (max-width: 480px) {
+  .workspace-model-select {
+    max-width: 100%;
+    flex: 1 1 160px;
+  }
+}
+</style>

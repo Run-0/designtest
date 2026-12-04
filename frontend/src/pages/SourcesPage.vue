@@ -159,10 +159,13 @@
 
           <div>
             <label for="source-text-type" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">分类</label>
-            <select id="source-text-type" v-model="textType" class="ios-native-select" :disabled="wb.busy.value">
-              <option value="text">参考文本</option>
-              <option value="manual_post">历史笔记 / 对标</option>
-            </select>
+            <n-select
+              id="source-text-type"
+              v-model:value="textType"
+              :options="sourceTypeOptions"
+              :disabled="wb.busy.value"
+              style="max-width:240px;"
+            />
           </div>
 
           <div>
@@ -238,13 +241,18 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue';
-import { NTag, NButton, NEmpty, NInput, NAlert } from 'naive-ui';
+import { NTag, NButton, NEmpty, NInput, NAlert, NSelect } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
 import { formatDate, formatNumber, safeUrl, sortNewest } from '../composables/useWorkbench.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
 });
+
+const sourceTypeOptions = [
+  { label: '参考文本', value: 'text' },
+  { label: '历史笔记 / 对标', value: 'manual_post' },
+];
 
 const sourceFilterDefs = [
   { value: 'all', label: '全部' },
@@ -307,8 +315,15 @@ function previewContent(val) {
   return s.length > 220 ? `${s.slice(0, 220)}…` : s;
 }
 
-function deleteSource(source) {
-  if (props.wb.busy.value || !window.confirm(`确定删除「${source.title}」吗？`)) return;
+async function deleteSource(source) {
+  if (props.wb.busy.value) return;
+  const ok = await props.wb.confirmAction({
+    title: '删除知识库资料',
+    content: `确定删除「${source.title}」吗？删除后无法恢复。`,
+    positiveText: '确认删除',
+    type: 'error',
+  });
+  if (!ok) return;
   props.wb.runAction(sourceListError, async () => {
     await props.wb.writeState(`/api/sources/${encodeURIComponent(source.id)}`, 'DELETE', {});
     props.wb.showToast('已删除资料。');
@@ -504,20 +519,5 @@ function submitSubtitleSource() {
   background: #1d1d1f;
   color: #ffffff;
   border-color: #1d1d1f;
-}
-
-.ios-native-select {
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  background: #ffffff;
-  font-size: 13.5px;
-  color: #1d1d1f;
-  outline: none;
-}
-
-.ios-native-select:focus {
-  border-color: #ff2442;
 }
 </style>

@@ -5,8 +5,10 @@ import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import { createApp } from '../server.mjs';
+import { loadRuntimeConfig } from '../env-config.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -112,16 +114,31 @@ const PAGE_SCRIPT = String.raw`async () => {
   };
   const go = async page => { $('[data-page="' + page + '"]').click(); await waitFor(() => shown($('#page-' + page)), '页面未切换：' + page); };
 
-  await step('AI 未配置时按钮禁用并给出原因', async () => {
+  await step('AI 未配置时按钮禁用并给出原因，且可在设置独立切换每日防刷上限（无今日估算且不牵扯 API Key）', async () => {
     await go('planning');
+    if (!$('#plan-model-selector')) throw new Error('规划页缺少工作区模型切换组件');
     $('#open-settings-modal').click();
     await waitFor(() => shown($('#settings-modal')), '设置弹窗未打开');
     $('#settings-tab-ai').click();
     await waitFor(() => shown($('#settings-pane-ai')) && !$('#connection-message').textContent.includes('正在读取'), 'AI 连接状态未加载');
     const msg = $('#connection-message').textContent.slice(0, 60);
+    if ($('#connection-budget').textContent.includes('今日估算')) throw new Error('设置面板不应再展示今日估算文案');
+    if (!$('#save-guard-btn') || !$('#daily-unlimited-switch')) throw new Error('每日防刷护栏控件未渲染');
+    if ($('#ai-key-input')?.hasAttribute('required')) throw new Error('API Key 输入框不应阻断无关键表单操作');
+    $('#daily-unlimited-switch').click();
+    await waitIdle();
+    await waitFor(() => $('#connection-budget').textContent.includes('已关闭每日上限'), '拨动不限制开关未能立即保存生效');
+    $('#daily-unlimited-switch').click();
+    await waitIdle();
+    await waitFor(() => $('#connection-budget').textContent.includes('日上限') && shown($('#save-guard-btn')), '关闭不限制后未能自动恢复日上限');
+    $('#save-guard-btn').click();
+    await waitIdle();
     $('#close-settings-modal').click();
     await waitFor(() => !shown($('#settings-modal')), '设置弹窗未关闭');
+    await go('idea');
+    if (!$('#idea-model-selector')) throw new Error('评估想法页缺少模型切换组件');
     await go('studio');
+    if (!$('#studio-model-selector')) throw new Error('创作空间缺少模型切换组件');
     if (!$('#ai-draft').disabled) throw new Error('AI 按钮应禁用');
     return msg;
   });
@@ -183,8 +200,37 @@ const PAGE_SCRIPT = String.raw`async () => {
           }), { status: 422, headers: { 'Content-Type': 'application/json' } });
         }
         return new Response(JSON.stringify({
-          candidates: [{ title: 'AI 建议直接采纳回归选题', angle: '直击重点', reason: '回归校验', estimatedMinutes: 40, sourceIds: [] }],
-          totalMinutes: 40, remainingMinutes: 140, reason: '模拟建议', budget: { remainingCny: 1 },
+          candidates: [
+            {
+              title: 'AI 建议直接采纳回归选题',
+              angle: '直击重点',
+              reason: '回归校验',
+              estimatedMinutes: 40,
+              sourceIds: [],
+              overlapInfo: { duplicateRisk: false, similarItems: [], overlappingSources: [] },
+            },
+            {
+              title: '疑似撞车演示选题',
+              angle: '和已有内容高度近似的二创切入',
+              reason: '演示撞车取消默认勾选',
+              estimatedMinutes: 30,
+              sourceIds: [],
+              overlapInfo: {
+                duplicateRisk: true,
+                similarItems: [{ id: 'old-1', title: '已发布示范旧作', status: 'published', similarity: 82 }],
+                overlappingSources: [{ sourceAId: 's1', sourceATitle: '资料A', sourceBId: 's2', sourceBTitle: '资料B', similarity: 76, excerpt: '重叠原句示例' }],
+              },
+            },
+          ],
+          totalMinutes: 70,
+          remainingMinutes: 110,
+          reason: '模拟建议',
+          overlapReport: {
+            sourceOverlaps: [{ sourceAId: 's1', sourceATitle: '资料A', sourceBId: 's2', sourceBTitle: '资料B', similarity: 76, excerpt: '重叠原句示例' }],
+            coveredAvoided: [{ itemId: 'old-1', title: '已发布示范旧作', status: 'published', sourceId: 's2', sourceTitle: '资料B', similarity: 82, excerpt: '避重片段摘要' }],
+            hasDuplicateCandidates: true,
+          },
+          budget: { remainingCny: 1 },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       return realFetch(url, opts);
@@ -193,7 +239,14 @@ const PAGE_SCRIPT = String.raw`async () => {
       $('#ai-plan-btn').click();
       await waitIdle();
       await waitFor(() => shown($('#ai-plan-panel')), 'AI 选题候选面板未展开');
-      if ($('#ai-plan-confirm').disabled) throw new Error('生成选题建议后默认全选，“确认采纳”不应处于禁用状态');
+      if (!shown($('#ai-plan-overlap-banner'))) throw new Error('知识库重叠与避重横幅未展示');
+      if (!$('#ai-plan-overlap-badge').textContent.includes('资料重叠')) throw new Error('重叠提示徽章文案缺失');
+      $('#toggle-overlap-details').click();
+      await waitFor(() => shown($('#ai-plan-overlap-details')), '点击查看详情未展开重叠原句对照');
+      if (!$('#cand-0').checked) throw new Error('无重叠的新鲜候选选题应保持默认勾选');
+      if ($('#cand-1').checked) throw new Error('疑似撞车选题必须默认取消勾选');
+      if (!document.querySelector('.cand-duplicate-tag') || !document.querySelector('.cand-overlap-source-tag')) throw new Error('撞车或重叠标签未渲染');
+      if ($('#ai-plan-confirm').disabled) throw new Error('仍有 1 条已选新鲜选题，“确认采纳”不应处于禁用状态');
       $('#ai-plan-close').click();
 
       mockMode = 'gap';
@@ -222,18 +275,60 @@ const PAGE_SCRIPT = String.raw`async () => {
     await waitFor(() => document.querySelectorAll('#content-list .list-row').length === 2, '手动选题未创建');
     if ($('#content-list').textContent.includes('预计')) throw new Error('待写选题仍展示预计耗时标签');
     document.querySelector('.delete-topic-btn').click();
+    await waitFor(() => {
+      const dlg = $('#confirm-dialog');
+      return shown(dlg) && shown($('#confirm-dialog-ok')) && !dlg.className.includes('enter-') && !dlg.parentElement?.className.includes('enter-');
+    }, '删除选题应弹出自定义组件确认框');
+    $('#confirm-dialog-ok').click();
+    await waitFor(() => !shown($('#confirm-dialog')), '确认后弹窗应正常关闭');
     await waitIdle();
     await waitFor(() => document.querySelectorAll('#content-list .list-row').length === 1, '删除选题按钮未能删掉选题');
     document.querySelector('#content-list .list-row').click();
     await waitFor(() => shown($('#page-studio')), '点击计划后未进入创作空间');
     if ($('[data-studio-tab="interview"]')) throw new Error('创作空间不应再展示 30 秒录实测页签');
     if ($('#generate-draft')) throw new Error('创作空间不应再展示模板起草按钮');
+    if (!$('#ai-draft').disabled || !shown($('#ai-draft-status-hint'))) throw new Error('AI 未配置时应在编辑区明确提示原因');
+    const prevFetch = window.fetch;
+    try {
+      window.fetch = async (url, opts) => {
+        if (String(url) === '/api/connection/status') {
+          return new Response(JSON.stringify({
+            configured: true,
+            provider: 'DeepSeek',
+            model: 'deepseek-flash',
+            usageSummary: { mode: 'daily_guard', dayKey: '2026-12-04', dailyLimitCny: 5, todaySpentCny: 0, todayRemainingCny: 5, todayAttempts: 0, totalSpentCny: 0, totalAttempts: 0, unlimited: false },
+            availability: { code: 'ready', canGenerateDraft: true, message: '本机护栏已就绪', checkedAt: '2026-12-04T05:00:00.000Z', remoteChecked: false },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return prevFetch(url, opts);
+      };
+      $('#studio-refresh-ai-status').click();
+      await waitFor(() => !$('#ai-draft').disabled && !shown($('#ai-draft-status-hint')), '就绪后 AI 资料起草按钮应恢复可点并隐藏警告提示');
+      $('#ai-draft').click();
+      await waitFor(() => {
+        const dlg = $('#confirm-dialog');
+        return shown(dlg) && shown($('#confirm-dialog-cancel')) && !dlg.className.includes('enter-') && !dlg.parentElement?.className.includes('enter-');
+      }, '点击 AI 资料起草应弹出组件确认框');
+      $('#confirm-dialog-cancel').click();
+      await waitFor(() => !shown($('#confirm-dialog')), '取消确认框应正常关闭');
+    } finally {
+      window.fetch = prevFetch;
+    }
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => $('#ai-draft').disabled && shown($('#ai-draft-status-hint')), '恢复真实未配置状态后应重新禁用并展示原因');
   });
 
   await step('编辑、检查并送入待发布（内嵌页签）', async () => {
     set('#editor-body', '这是浏览器回归脚本写入的完整正文，不是真实发布内容。把一周任务分为必须完成、可以推进、暂缓处理三类，再为每一项写下下一步动作。周末检查实际完成情况，并根据记录调整安排。本段仅用于验证编辑、检查、人工确认与发布登记流程，不声称已经验证效率收益。');
+    await waitFor(() => !$('#save-draft').disabled, '输入正文后保存按钮未启用');
     $('#save-draft').click();
     await waitIdle();
+    await waitFor(() => $('#save-indicator')?.textContent === '已保存', '点击保存修改未能完成保存');
+    if (!$('#clear-body-btn') || !$('#exit-studio-draft-btn')) throw new Error('清空正文或腾空退出按钮未渲染');
+    $('#exit-studio-draft-btn').click();
+    await waitFor(() => shown($('#editor-empty')) && shown($('#resume-draft-btn')), '点击腾空退出应清空创作空间并保留继续写入口');
+    $('#resume-draft-btn').click();
+    await waitFor(() => shown($('#editor-content')) && $('#editor-body').value.includes('必须完成'), '点击继续写应恢复草稿');
     $('[data-studio-tab="check"]').click();
     await waitFor(() => shown($('#studio-tab-check')), '核验与确认页签未打开');
     if (!$('#ai-verify-toggle') || !$('#ai-verify-toggle').disabled) throw new Error('AI 未配置时对照核查开关应禁用');
@@ -251,6 +346,16 @@ const PAGE_SCRIPT = String.raw`async () => {
   await step('登记发布网址并验证创作空间不再残留已发布文章', async () => {
     await go('publish');
     await waitFor(() => document.querySelector('.publish-register-bar input') !== null, '待发布登记表单未出现');
+    await go('studio');
+    await waitFor(() => shown($('#editor-empty')) && shown($('#empty-go-publish-btn')), '已确认待发布的内容离开后不应继续占用创作空间');
+    $('#empty-go-publish-btn').click();
+    await waitFor(() => shown($('#page-publish')) && Boolean($('.edit-approved-draft-btn')), '待发布队列应展示修改草稿按钮');
+    $('.edit-approved-draft-btn').click();
+    await waitFor(() => shown($('#page-studio')) && shown($('#studio-approved-banner')), '从待发布点修改草稿应展示待发布状态提示横幅');
+    $('#exit-approved-studio-btn').click();
+    await waitFor(() => shown($('#editor-empty')) && shown($('#empty-go-publish-btn')), '点保留待发布并腾空后应清出创作空间且保持待发布队列');
+    $('#empty-go-publish-btn').click();
+    await waitFor(() => document.querySelector('.publish-register-bar input') !== null, '跳转待发布登记表单失败');
     set('.publish-register-bar input', 'https://example.com/browser-regression-not-a-real-post');
     $('.publish-register-bar button[type="submit"]').click();
     await waitIdle();
@@ -258,7 +363,7 @@ const PAGE_SCRIPT = String.raw`async () => {
     await waitFor(() => shown($('#editor-empty')) && !shown($('#editor-content')), '已发布内容仍停留在创作空间中');
     await go('report');
     await waitFor(() => document.querySelectorAll('.publish-history-row').length > 0, '数据复盘未显示已发布历史');
-    await waitFor(() => $('#metrics-item').options.length > 0, '复盘下拉未加载');
+    await waitFor(() => Boolean($('#metrics-item')) && !$('#metrics-item').textContent.includes('请选择'), '复盘下拉未加载');
     set('#metrics-form [name="views"]', '100');
     set('#metrics-form [name="likes"]', '15');
     set('#metrics-form [name="comments"]', '3');
@@ -320,7 +425,8 @@ async function main() {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'solo-ui-data-'));
   const profileDirectory = mkdtempSync(join(tmpdir(), 'solo-ui-profile-'));
   const debugPort = await freePort();
-  const app = createApp({ dataFile: join(dataDirectory, 'workspace.json') });
+  const dbFile = join(dataDirectory, 'workbench.db');
+  const app = createApp({ dbFile });
   await new Promise((resolveListen, reject) => { app.once('error', reject); app.listen(0, '127.0.0.1', resolveListen); });
   const base = `http://127.0.0.1:${app.address().port}`;
   const browser = spawn(browserPath, [
@@ -368,7 +474,7 @@ async function main() {
     if (failures.length) throw new Error(`${failures.length} 个步骤失败`);
     if (!narrowOk) throw new Error('390px 布局检查失败');
     if (cdp.consoleErrors.length) throw new Error('页面控制台出现错误');
-    console.log('浏览器回归完成：全部步骤通过（隔离数据，未调用模型）');
+    console.log('浏览器回归完成（AUTH_MODE=local）：全部步骤通过（SQLite 隔离数据库，未调用模型）');
   } finally {
     cdp?.close();
     browser.kill();
@@ -379,7 +485,214 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error('浏览器回归失败：' + error.message);
-  process.exitCode = 1;
-});
+const MULTI_TENANT_SCRIPT = String.raw`async () => {
+  const $ = selector => document.querySelector(selector);
+  const shown = el => Boolean(el && !el.hidden && getComputedStyle(el).display !== 'none');
+  const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+  const waitFor = async (predicate, limit = 80) => {
+    for (let i = 0; i < limit; i += 1) {
+      if (predicate()) return true;
+      await sleepMs(100);
+    }
+    return false;
+  };
+  const setVal = (selector, value) => {
+    const el = $(selector);
+    if (!el) throw new Error('未找到输入框: ' + selector);
+    el.focus();
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const clickTab = label => {
+    const tabs = [...document.querySelectorAll('.n-tabs-tab')];
+    const target = tabs.find(el => (el.textContent || '').trim() === label);
+    if (!target) throw new Error('未找到认证页签: ' + label);
+    target.click();
+  };
+  const results = [];
+  const check = (name, ok, detail = '') => results.push({ name, ok: Boolean(ok), detail });
+
+  // 1. 初始未登录显示 AuthPage，且 390px 不横向溢出
+  await waitFor(() => shown($('#auth-page')));
+  check('multi_tenant：未登录拦截主工作台并展示登录页', shown($('#auth-page')) && !$('#sidebar'));
+  if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+    check('multi_tenant：登录页窄屏无溢出', false, String(document.documentElement.scrollWidth));
+  }
+
+  // 2. 用户 A 注册与邮箱收码
+  clickTab('邮箱注册');
+  await waitFor(() => shown($('#auth-register-form')));
+  setVal('#reg-email-input', 'creator-a@example.com');
+  $('#reg-send-code-btn').click();
+  await waitFor(() => Boolean($('#auth-info-message')?.textContent?.includes('验证码')));
+  const inboxA = await (await fetch('/api/auth/dev-inbox?email=creator-a%40example.com')).json();
+  const codeA = inboxA.messages?.[0]?.code || '';
+  setVal('#reg-code-input', codeA);
+  setVal('#reg-name-input', '创作者A');
+  setVal('#reg-password-input', 'AlphaPass2026!');
+  setVal('#reg-confirm-input', 'AlphaPass2026!');
+  $('#auth-register-submit').click();
+  await waitFor(() => shown($('#sidebar')) && shown($('#pages')));
+  check('multi_tenant：用户 A 完成注册并自动进入隔离工作台', shown($('#sidebar')) && !shown($('#auth-page')));
+
+  // 3. 验证 Access Token 未落盘 localStorage
+  const lsKeys = Object.keys(localStorage).join(',');
+  check('multi_tenant：JWT Access Token 不写入 localStorage', !lsKeys.includes('token') && !JSON.stringify(localStorage).includes('eyJ'));
+
+  // 4. 用户 A 新增专有资料并配置模拟 BYOK Key
+  document.querySelector('[data-page="sources"]').click();
+  await waitFor(() => shown($('#sources-page')));
+  $('[data-source-tab="text"]').click();
+  await waitFor(() => shown($('#source-form')));
+  setVal('#source-form [name="title"]', '用户A专有秘密资料');
+  setVal('#source-form [name="content"]', '这是只有用户A可见的测试笔记正文。');
+  $('#source-form').requestSubmit();
+  await waitFor(() => document.body.textContent.includes('用户A专有秘密资料'));
+
+  $('#open-settings-modal').click();
+  await waitFor(() => shown($('#settings-modal')));
+  $('#settings-tab-ai').click();
+  await waitFor(() => shown($('#settings-pane-ai')));
+  setVal('#ai-key-input', 'sk-user-a-simulated-key-00000001');
+  $('#save-ai-key-btn').click();
+  await waitFor(() => document.body.textContent.includes('sk-us'));
+  check('multi_tenant：用户 A 可独立配置 BYOK 密钥并创建资料', document.body.textContent.includes('sk-us'));
+
+  // 5. 用户 A 退出登录
+  $('#settings-tab-account').click();
+  await waitFor(() => shown($('#settings-pane-account')));
+  check('multi_tenant：设置页展示账号邮箱与加密脱敏信息', document.body.textContent.includes('creator-a@example.com'));
+  $('#logout-btn').click();
+  await waitFor(() => shown($('#auth-page')));
+  check('multi_tenant：退出登录清空状态并回到认证页', shown($('#auth-page')) && !$('#sidebar'));
+
+  // 6. 用户 B 注册并验证完全隔离
+  clickTab('邮箱注册');
+  await waitFor(() => shown($('#auth-register-form')));
+  setVal('#reg-email-input', 'creator-b@example.com');
+  $('#reg-send-code-btn').click();
+  await waitFor(() => Boolean($('#auth-info-message')?.textContent?.includes('验证码')));
+  const inboxB = await (await fetch('/api/auth/dev-inbox?email=creator-b%40example.com')).json();
+  const codeB = inboxB.messages?.[0]?.code || '';
+  setVal('#reg-code-input', codeB);
+  setVal('#reg-name-input', '创作者B');
+  setVal('#reg-password-input', 'BetaPass2026!');
+  setVal('#reg-confirm-input', 'BetaPass2026!');
+  $('#auth-register-submit').click();
+  await waitFor(() => shown($('#sidebar')) && shown($('#pages')));
+  document.querySelector('[data-page="sources"]').click();
+  await waitFor(() => shown($('#sources-page')));
+  const seesA = document.body.textContent.includes('用户A专有秘密资料');
+  $('#open-settings-modal').click();
+  await waitFor(() => shown($('#settings-modal')));
+  $('#settings-tab-ai').click();
+  await waitFor(() => shown($('#settings-pane-ai')));
+  const seesAKey = document.body.textContent.includes('sk-us');
+  check('multi_tenant：用户 B 完全看不见用户 A 的资料与模型密钥', !seesA && !seesAKey);
+
+  // 7. 用户 B 修改密码并测试重登
+  $('#settings-tab-account').click();
+  await waitFor(() => shown($('#change-password-form')));
+  setVal('#current-password-input', 'BetaPass2026!');
+  setVal('#new-password-input', 'BetaPassNew888!');
+  setVal('#confirm-password-input', 'BetaPassNew888!');
+  $('#submit-change-password-btn').click();
+  await waitFor(() => (document.querySelector('#toast-region')?.textContent || '').includes('密码已更新'));
+  $('#logout-btn').click();
+  await waitFor(() => shown($('#auth-page')));
+  setVal('#login-email-input', 'creator-b@example.com');
+  setVal('#login-password-input', 'BetaPassNew888!');
+  $('#auth-login-submit').click();
+  await waitFor(() => shown($('#sidebar')));
+  check('multi_tenant：用户 B 改密后用新密码成功重登', shown($('#sidebar')));
+
+  return { results };
+}`;
+
+async function runMultiTenantCheck(browserPath) {
+  const dataDirectory = mkdtempSync(join(tmpdir(), 'solo-ui-multi-data-'));
+  const profileDirectory = mkdtempSync(join(tmpdir(), 'solo-ui-multi-profile-'));
+  const debugPort = await freePort();
+  const dbFile = join(dataDirectory, 'workbench.db');
+  const config = loadRuntimeConfig({
+    AUTH_MODE: 'multi_tenant',
+    MAIL_MODE: 'console',
+    ALLOW_DEV_MAIL_PEEK: '1',
+    COOKIE_SECURE: 'auto',
+    CREDS_MASTER_KEY: randomBytes(32).toString('hex'),
+    JWT_SECRET: randomBytes(32).toString('hex'),
+    EMAIL_OTP_SECRET: randomBytes(32).toString('hex'),
+  });
+  const app = createApp({
+    dbFile,
+    config,
+    async fetchImpl(url) {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/user/balance')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ is_available: true, balance_infos: [{ currency: 'CNY', granted_balance: '10.00', topped_up_balance: '0.00' }] }),
+        };
+      }
+      if (parsed.pathname.endsWith('/models')) {
+        return { ok: true, status: 200, json: async () => ({ data: [{ id: 'deepseek-chat' }] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  await new Promise((resolveListen, reject) => { app.once('error', reject); app.listen(0, '127.0.0.1', resolveListen); });
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const browser = spawn(browserPath, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--remote-allow-origins=*', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profileDirectory}`, 'about:blank',
+  ], { stdio: 'ignore' });
+  let cdp;
+  try {
+    let version = null;
+    for (let attempt = 0; attempt < 60 && !version; attempt += 1) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${debugPort}/json/version`);
+        if (response.ok) version = await response.json();
+      } catch { await sleep(250); }
+    }
+    if (!version) throw new Error('多租户浏览器调试端口未就绪');
+    cdp = new Cdp(version.webSocketDebuggerUrl);
+    await cdp.open();
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    await cdp.send('Page.enable', {}, sessionId);
+    await cdp.send('Runtime.enable', {}, sessionId);
+    await cdp.send('Page.navigate', { url: base }, sessionId);
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const ready = await cdp.send('Runtime.evaluate', { expression: "Boolean(document.querySelector('#auth-page'))", returnByValue: true }, sessionId);
+      if (ready.result.value) break;
+      await sleep(250);
+    }
+    const evaluated = await cdp.send('Runtime.evaluate', { expression: `(${MULTI_TENANT_SCRIPT})()`, awaitPromise: true, returnByValue: true }, sessionId);
+    if (evaluated.exceptionDetails) throw new Error(`多租户页面脚本异常：${evaluated.exceptionDetails.text}`);
+    const results = evaluated.result.value.results || [];
+    for (const entry of results) console.log(`${entry.ok ? '通过' : '失败'}｜${entry.name}${entry.detail ? '｜' + entry.detail : ''}`);
+    if (cdp.consoleErrors.length) console.log('多租户控制台错误：' + cdp.consoleErrors.join(' / '));
+    const failures = results.filter(e => !e.ok);
+    if (failures.length) throw new Error(`多租户回归失败 ${failures.length} 项`);
+    if (cdp.consoleErrors.length) throw new Error('多租户页面控制台出现错误');
+    console.log('浏览器回归完成（AUTH_MODE=multi_tenant）：全部步骤通过（SQLite 隔离数据库，未调用模型）');
+  } finally {
+    cdp?.close();
+    browser.kill();
+    await new Promise(resolveClose => { app.close(resolveClose); app.closeAllConnections(); });
+    await sleep(500);
+    try { rmSync(dataDirectory, { recursive: true, force: true }); } catch { /* Windows 可能仍占用 */ }
+    try { rmSync(profileDirectory, { recursive: true, force: true }); } catch { /* Windows 可能仍占用 */ }
+  }
+}
+
+main()
+  .then(() => runMultiTenantCheck(BROWSERS.find(existsSync)))
+  .catch(error => {
+    console.error('浏览器回归失败：' + error.message);
+    process.exitCode = 1;
+  });

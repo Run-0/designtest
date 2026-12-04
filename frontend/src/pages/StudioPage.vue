@@ -31,17 +31,37 @@
       <h1 id="studio-title" class="sr-only" tabindex="-1">创作空间</h1>
 
       <div v-show="!item" id="editor-empty" style="padding:36px 16px;text-align:center;">
-        <n-empty description="当前没有正在写作的草稿">
+        <n-empty :description="resumeItem ? '创作空间已腾空（另有未完成选题可随时继续）' : '当前没有正在写作的草稿'">
           <template #extra>
-            <n-button size="small" secondary @click="wb.navigate('planning')">去挑选选题</n-button>
+            <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
+              <n-button v-if="resumeItem" id="resume-draft-btn" size="small" type="primary" secondary @click="wb.openItem(resumeItem.id)">
+                继续写「{{ shortTitle(resumeItem.title) }}」
+              </n-button>
+              <n-button size="small" secondary @click="wb.navigate('planning')">去挑选选题</n-button>
+              <n-button v-if="approvedCount > 0" id="empty-go-publish-btn" size="small" quaternary @click="wb.navigate('publish')">
+                查看待发布队列 ({{ approvedCount }})
+              </n-button>
+            </div>
           </template>
         </n-empty>
       </div>
 
       <div v-show="Boolean(item)" id="editor-content" style="display:flex;flex-direction:column;gap:16px;">
-        <div v-if="isPublished" id="studio-readonly-banner" class="ios-inset-panel" style="flex-direction:row;align-items:center;justify-content:space-between;">
+        <div v-if="isPublished" id="studio-readonly-banner" class="ios-inset-panel" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
           <span>正在查看已发布内容（只读历史记录）</span>
           <n-button size="small" secondary @click="wb.navigate('report')">返回数据复盘</n-button>
+        </div>
+
+        <div v-if="isApproved" id="studio-approved-banner" class="ios-inset-panel" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:rgba(4,120,87,0.06);border:1px solid rgba(4,120,87,0.2);">
+          <span style="font-size:13px;color:#065f46;">这篇内容已在「待发布」队列中；若修改并保存，会自动退回草稿重新检查。</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <n-button id="exit-approved-studio-btn" size="small" secondary :disabled="wb.busy.value" @click="exitApprovedKeepStatus(false)">
+              保留待发布并腾空
+            </n-button>
+            <n-button id="back-to-publish-btn" size="small" type="primary" secondary :disabled="wb.busy.value" @click="exitApprovedKeepStatus(true)">
+              回待发布页
+            </n-button>
+          </div>
         </div>
 
         <!-- 页签 1：编辑正文 -->
@@ -77,11 +97,12 @@
             <p v-if="editorError" id="editor-error" class="form-error" role="alert">{{ editorError }}</p>
 
             <div class="editor-bar">
-              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                 <n-button v-if="!isPublished" id="save-draft" attr-type="submit" type="primary" size="small" :disabled="wb.busy.value || !wb.editorDirty.value">
                   保存修改
                 </n-button>
-                <n-button v-if="!isPublished" id="ai-draft" secondary size="small" :disabled="wb.busy.value || isPublished || !aiReady" @click="runAiDraft">
+                <ModelSelector v-if="!isPublished" id="studio-model-selector" :wb="wb" />
+                <n-button v-if="!isPublished" id="ai-draft" secondary size="small" :disabled="wb.busy.value || isPublished || !aiCanClick" @click="runAiDraft">
                   AI 资料起草
                 </n-button>
                 <n-button id="copy-draft-btn" secondary size="small" :disabled="wb.busy.value" @click="copyBody">
@@ -90,11 +111,41 @@
                 <n-button id="export-draft" quaternary size="small" :disabled="wb.busy.value || !hasBody" @click="exportTxt">
                   导出 TXT
                 </n-button>
+                <n-button v-if="!isPublished" id="clear-body-btn" quaternary size="small" :disabled="wb.busy.value || !hasBody" @click="clearEditorBody">
+                  清空正文
+                </n-button>
+                <n-button v-if="!isPublished" id="exit-studio-draft-btn" quaternary size="small" :disabled="wb.busy.value" @click="exitCurrentStudio">
+                  腾空退出
+                </n-button>
                 <n-button v-if="!isPublished" id="archive-draft-btn" quaternary size="small" :disabled="wb.busy.value" @click="archiveItem">
                   移入归档
                 </n-button>
               </div>
               <span id="body-count" class="muted-label">{{ bodyLen }} 字</span>
+            </div>
+
+            <div v-if="!isPublished && !aiCanClick" id="ai-draft-status-hint" class="ai-status-inline" role="status">
+              <span class="muted-label">{{ aiUnavailableReason }}</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <n-button
+                  id="studio-refresh-ai-status"
+                  quaternary
+                  size="tiny"
+                  :disabled="wb.busy.value || Boolean(wb.aiConnection.loading)"
+                  @click="wb.loadConnectionStatus()"
+                >
+                  刷新状态
+                </n-button>
+                <n-button
+                  id="studio-open-ai-settings"
+                  quaternary
+                  size="tiny"
+                  :disabled="wb.busy.value"
+                  @click="wb.openSettings('ai')"
+                >
+                  AI 设置
+                </n-button>
+              </div>
             </div>
           </form>
 
@@ -151,9 +202,9 @@
                 v-model="aiVerifyChecked"
                 type="checkbox"
                 class="ios-checkbox"
-                :disabled="wb.busy.value || isPublished || !validText || !aiReady"
+                :disabled="wb.busy.value || isPublished || !validText || !aiCanClick"
               />
-              <span style="font-size:13.5px;">同时用 AI 对照知识库核查事实与数字（预留 ¥0.05，需联网且消耗额度）</span>
+              <span style="font-size:13.5px;">同时用 AI 对照知识库核查事实与数字（需联网，按实际 Token 计入今日用量）</span>
             </label>
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
               <n-button id="review-draft" secondary size="small" :disabled="wb.busy.value || isPublished || !validText" @click="runReview">
@@ -216,6 +267,7 @@
 import { ref, computed, watch } from 'vue';
 import { NButton, NTag, NEmpty } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
+import ModelSelector from '../components/ModelSelector.vue';
 import { formatDate, safeUrl } from '../composables/useWorkbench.js';
 
 const props = defineProps({
@@ -229,10 +281,23 @@ const humanConfirmed = ref(false);
 
 const item = computed(() => props.wb.currentItem.value);
 const isPublished = computed(() => item.value?.status === 'published');
+const isApproved = computed(() => item.value?.status === 'approved');
+const approvedCount = computed(() => (props.wb.state.value?.items || []).filter(i => i.status === 'approved' && !i.archived).length);
+const resumeItem = computed(() => {
+  const active = (props.wb.state.value?.items || []).filter(i => !i.archived && !['published', 'approved'].includes(i.status));
+  const last = active.find(i => i.id === props.wb.lastDismissedId.value);
+  return last || active[0] || null;
+});
 const hasBody = computed(() => Boolean(props.wb.editorBody.value.trim()));
 const validText = computed(() => hasBody.value && Boolean(props.wb.editorTitle.value.trim()));
 const bodyLen = computed(() => [...(props.wb.editorBody.value || '')].length);
 const aiReady = computed(() => Boolean(props.wb.connectionView.value?.canGenerateDraft));
+const aiServerReady = computed(() => {
+  const data = props.wb.connectionData.value;
+  return Boolean(data?.configured === true && data?.availability?.canGenerateDraft === true);
+});
+const aiCanClick = computed(() => aiReady.value || aiServerReady.value);
+const aiUnavailableReason = computed(() => props.wb.connectionView.value?.reason || 'AI 暂不可用，请检查配置或刷新状态。');
 
 const checks = computed(() => item.value?.review?.checks || []);
 const reviewed = computed(() => Boolean(item.value?.review && item.value.review.revision === item.value.revision && !props.wb.editorDirty.value));
@@ -273,8 +338,8 @@ watch([() => item.value?.id, () => item.value?.revision], () => {
   approveError.value = '';
 });
 
-watch([aiReady, validText, isPublished], () => {
-  if (isPublished.value || !validText.value || !aiReady.value) {
+watch([aiCanClick, validText, isPublished], () => {
+  if (isPublished.value || !validText.value || !aiCanClick.value) {
     aiVerifyChecked.value = false;
   }
 });
@@ -294,22 +359,28 @@ function runAiDraft() {
     if (!latest || !props.wb.connectionView.value?.canGenerateDraft) {
       throw new Error(`${props.wb.connectionView.value?.reason || 'AI 暂不可用'} 未发送请求。`);
     }
-    if (props.wb.editorDirty.value && !window.confirm('当前有未保存修改，AI 起草成功后将替换标题和正文，继续吗？')) return;
-    if (cur.body && !window.confirm('AI 起草将替换现有正文并清除检查记录，继续吗？')) return;
     const hasBound = Array.isArray(cur.sourceIds) && cur.sourceIds.length > 0;
-    const msg = hasBound
-      ? '将向模型发送定位与已绑定资料（单步直出约预留 ¥0.05 测试预算）。继续吗？'
-      : '将向 DeepSeek 发送定位与相关资料，最多预留 ¥0.10 测试预算。继续吗？';
-    if (!window.confirm(msg)) return;
+    const data = props.wb.connectionData.value;
+    const modelDesc = data?.providerName && data?.model ? `（${data.providerName} · ${data.model}）` : '';
+    const notes = [`将向模型${modelDesc}发送定位与${hasBound ? '已绑定资料' : '相关资料'}生成初稿（受单次请求长度与安全护栏保护）。`];
+    if (props.wb.editorDirty.value) notes.push('当前有未保存修改，起草成功后将覆盖标题与正文。');
+    else if (cur.body) notes.push('起草成功后将替换现有正文并清除检查记录。');
+    const confirmed = await props.wb.confirmAction({
+      title: '确认发起 AI 起草',
+      content: notes.join(' '),
+      positiveText: '开始起草',
+      type: props.wb.editorDirty.value || cur.body ? 'warning' : 'primary',
+    });
+    if (!confirmed) return;
     if (!props.wb.connectionView.value?.canGenerateDraft) throw new Error('状态已过期，请刷新后重试。');
     try {
       await props.wb.writeState(`/api/items/${encodeURIComponent(cur.id)}/ai-draft`, 'POST', {}, { editorRefresh: true });
     } finally {
       void props.wb.loadConnectionStatus();
     }
-    const remaining = props.wb.connectionData.value?.budget?.remainingCny;
-    const budgetText = typeof remaining === 'number' ? `测试预算剩余 ¥${remaining.toFixed(2)}` : '';
-    props.wb.showToast(budgetText ? `AI 草稿已保存；${budgetText}` : 'AI 草稿已保存');
+    const afterData = props.wb.connectionData.value;
+    const modelLabel = afterData?.providerName && afterData?.model ? `（${afterData.providerName} · ${afterData.model}）` : '';
+    props.wb.showToast(`AI 草稿已保存${modelLabel}`);
   });
 }
 
@@ -367,7 +438,7 @@ function archiveItem() {
 function runReview() {
   const cur = item.value;
   if (!cur) return;
-  const wantAi = Boolean(aiVerifyChecked.value && aiReady.value && validText.value);
+  const wantAi = Boolean(aiVerifyChecked.value && aiCanClick.value && validText.value);
   props.wb.runAction(approveError, async () => {
     await props.wb.saveEditorIfDirty();
     if (wantAi) {
@@ -375,7 +446,13 @@ function runReview() {
       if (!latest || !props.wb.connectionView.value?.canGenerateDraft) {
         throw new Error(`${props.wb.connectionView.value?.reason || 'AI 暂不可用'} 未发起 AI 核查，请取消勾选或先解决连接问题。`);
       }
-      if (!window.confirm('将把当前正文与知识库资料发给 AI 进行一致性对照核查，最多预留 ¥0.05 测试预算。继续吗？')) return;
+      const okVerify = await props.wb.confirmAction({
+        title: '发起 AI 对照核查',
+        content: '将把当前正文与知识库资料发给 AI 进行一致性对照核查（受单次请求长度与安全护栏保护），继续吗？',
+        positiveText: '开始核查',
+        type: 'primary',
+      });
+      if (!okVerify) return;
     }
     try {
       await props.wb.writeState(
@@ -391,12 +468,50 @@ function runReview() {
   });
 }
 
+function shortTitle(val) {
+  const s = String(val || '').trim();
+  return s.length > 16 ? `${s.slice(0, 16)}…` : s;
+}
+
+async function clearEditorBody() {
+  if (!hasBody.value || isPublished.value || props.wb.busy.value) return;
+  const ok = await props.wb.confirmAction({
+    title: '清空当前正文',
+    content: '仅清空编辑框中的正文文字以便重写，不会删除或归档当前选题；未点击「保存修改」前不会覆盖已保存版本。',
+    positiveText: '清空文本框',
+    type: 'warning',
+  });
+  if (!ok) return;
+  props.wb.editorBody.value = '';
+  editorError.value = '';
+  props.wb.showToast('已清空文本框，可重新编写或使用 AI 资料起草');
+}
+
+async function exitCurrentStudio() {
+  if (props.wb.busy.value || isPublished.value) return;
+  if (!(await props.wb.confirmLeaveEditor())) return;
+  props.wb.clearStudioView();
+  props.wb.showToast('已退出当前编辑，创作空间已腾空');
+}
+
+async function exitApprovedKeepStatus(goPublish = false) {
+  if (props.wb.busy.value) return;
+  if (!(await props.wb.confirmLeaveEditor())) return;
+  props.wb.clearStudioView();
+  if (goPublish) {
+    await props.wb.navigate('publish');
+    return;
+  }
+  props.wb.showToast('已保留待发布状态并腾空创作空间');
+}
+
 function submitApprove() {
   const cur = item.value;
   if (!cur || props.wb.busy.value) return;
   props.wb.runAction(approveError, async () => {
     if (props.wb.editorDirty.value) throw new Error('正文有未保存修改，请先保存。');
     if (!humanConfirmed.value) throw new Error('请先勾选确认声明。');
+    props.wb.allowApprovedView.value = true;
     await props.wb.writeState(`/api/items/${encodeURIComponent(cur.id)}/approve`, 'POST', {}, { editorRefresh: true });
     props.wb.showToast('已确认进入待发布');
   });
@@ -437,5 +552,17 @@ function submitApprove() {
   accent-color: #ff2442;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.ai-status-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(118, 118, 128, 0.08);
+  font-size: 12.5px;
 }
 </style>
