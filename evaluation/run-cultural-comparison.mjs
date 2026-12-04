@@ -5,19 +5,29 @@
 //   Group C (Proposed Lightweight RAG)：基于内存句级切片、倒排检索打分、精准引用溯源与规则约束
 // 运行使用真实 DeepSeek 模型与 .local 本机授权账本，严格受每轮预算预留与到期保护。
 
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAiClient } from '../ai-client.mjs';
 import { generateAiDraft, chunkSource, retrieveChunks } from '../ai-workflow.mjs';
 import { mutate, createInitialState } from '../domain.mjs';
+import { createSqliteStore } from '../sqlite-store.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 
-// 加载工作台传统文化背景与资料
-const workspace = JSON.parse(await readFile(join(ROOT, 'data/workspace.json'), 'utf8'));
+// 优先从已迁移的 SQLite 工作台加载资料，回退支持原 JSON 文件
+const dbFile = join(ROOT, 'data/workbench.db');
+const jsonFile = join(ROOT, 'data/workspace.json');
+let workspace;
+if (existsSync(dbFile)) {
+  const store = createSqliteStore({ dbFile });
+  workspace = store.load();
+  store.close();
+} else {
+  workspace = JSON.parse(await readFile(jsonFile, 'utf8'));
+}
 const profile = workspace.profile;
 const sources = workspace.sources.filter(s => s.kind === 'user');
 

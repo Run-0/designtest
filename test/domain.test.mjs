@@ -724,3 +724,13 @@ test('规则检查升级：逐字核验 AI 引文真伪，并在极简短卡人�
   checks = checked.items[0].review.checks;
   assert.ok(checks.some(c => c.level === 'warning' && c.message.includes('引用原文核对异常')));
 });
+
+test('SQLite 扩展上限参数：允许传入更高上限放行 100 资料与 500 内容以上记录', () => {
+  let state = createInitialState();
+  state.sources = Array.from({ length: 105 }, (_, i) => ({
+    id: `s-${i}`, title: `资料 ${i}`, content: `内容 ${i}`, url: '', kind: 'user', createdAt: new Date().toISOString(),
+  }));
+  assert.throws(() => mutate(state, 'POST', '/api/sources', { title: '默认拦截', content: '超 100' }), /最多保留 100/);
+  const expanded = mutate(state, 'POST', '/api/sources', { title: '第 106 份', content: 'SQLite 上限放行' }, { maxSources: 2000, maxItems: 10000, maxEvents: 5000 });
+  assert.equal(expanded.sources.length, 106);
+});

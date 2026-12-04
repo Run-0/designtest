@@ -1,55 +1,48 @@
-// 显式扩充本机测试额度上限（离线脚本，不由服务端调用）。
-// 只修改账本的 limitCents，保留已用预留与调用记录；不充值、不重置使用量。
-// 用法：node evaluation/extend-budget.mjs 3 "原因"
-import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+// 本机配置每日 AI 防刷上限（离线运维脚本，直接读写 SQLite workbench.db 或回退 ai-usage.json）。
+// 用法：
+//   node evaluation/extend-budget.mjs 10 "扩大每日防刷上限"
+//   node evaluation/extend-budget.mjs unlimited "个人长期使用关闭每日上限"
+import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createSqliteStore } from '../sqlite-store.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const budgetFile = join(ROOT, '.local', 'ai-budget.json');
-const RESERVE_CENTS = 5;
-const MAX_LIMIT_CENTS = 1000;
+const dbFile = join(ROOT, 'data', 'workbench.db');
+const usageFile = join(ROOT, '.local', 'ai-usage.json');
 
 const raw = process.argv[2];
 const reason = process.argv.slice(3).join(' ').trim();
-const newLimitCents = Number(raw) * 100;
-if (!Number.isInteger(newLimitCents) || newLimitCents < RESERVE_CENTS || newLimitCents > MAX_LIMIT_CENTS) {
-  console.error('用法：node evaluation/extend-budget.mjs <新上限元，1–10 的整数> "原因"');
-  process.exit(1);
-}
-if (!reason) {
-  console.error('必须写明扩充原因，便于以后核对。');
-  process.exit(1);
-}
-if (!existsSync(budgetFile)) {
-  console.error('账本不存在，无法扩充；请先通过连接页完成一次验证。');
+if (!raw || !reason) {
+  console.error('用法：node evaluation/extend-budget.mjs <每日上限元(0.5–1000) 或 unlimited> "原因"');
   process.exit(1);
 }
 
-const ledger = JSON.parse(readFileSync(budgetFile, 'utf8'));
-if (!Number.isInteger(ledger.limitCents) || !Number.isInteger(ledger.reservedCents) ||
-    !Array.isArray(ledger.calls) || ledger.calls.length * RESERVE_CENTS !== ledger.reservedCents) {
-  console.error('账本结构不一致，拒绝修改。');
-  process.exit(1);
-}
-if (newLimitCents <= ledger.limitCents) {
-  console.error(`新上限 ¥${newLimitCents / 100} 必须大于当前 ¥${ledger.limitCents / 100}；本脚本不会降低额度。`);
-  process.exit(1);
-}
-if (ledger.reservedCents > newLimitCents) {
-  console.error('已预留金额超过新上限，拒绝修改。');
+const nextLimit = raw === 'unlimited' || raw === 'null' || raw === '0' ? null : Number(raw);
+if (nextLimit !== null && (!Number.isFinite(nextLimit) || nextLimit < 0.5 || nextLimit > 1000)) {
+  console.error('上限须为 unlimited 或 0.5 到 1000 之间的数字。');
   process.exit(1);
 }
 
-const updated = {
-  ...ledger,
-  limitCents: newLimitCents,
-  extensions: [...(Array.isArray(ledger.extensions) ? ledger.extensions : []), {
-    at: new Date().toISOString(), previousLimitCents: ledger.limitCents, newLimitCents, reason,
-  }],
-};
-const temporary = `${budgetFile}.${randomUUID()}.tmp`;
-writeFileSync(temporary, JSON.stringify(updated, null, 2), { flag: 'wx', encoding: 'utf8', mode: 0o600 });
-renameSync(temporary, budgetFile);
-console.log(JSON.stringify({ limitCny: updated.limitCents / 100, reservedCny: updated.reservedCents / 100, remainingCny: (updated.limitCents - updated.reservedCents) / 100, attempts: updated.calls.length }, null, 2));
+if (existsSync(dbFile)) {
+  const store = createSqliteStore({ dbFile });
+  try {
+    store.load();
+    const updated = store.usageStore.setAiDailyLimit(nextLimit);
+    console.log(JSON.stringify({ storage: 'sqlite', ...updated, reason }, null, 2));
+  } finally {
+    store.close();
+  }
+} else if (existsSync(usageFile)) {
+  const data = JSON.parse(readFileSync(usageFile, 'utf8'));
+  data.dailyLimitCny = nextLimit === null ? null : Math.round(nextLimit * 100) / 100;
+  data.updatedAt = new Date().toISOString();
+  const temp = `${usageFile}.${randomUUID()}.tmp`;
+  writeFileSync(temp, JSON.stringify(data, null, 2), { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+  renameSync(temp, usageFile);
+  console.log(JSON.stringify({ storage: 'json', dailyLimitCny: data.dailyLimitCny, reason }, null, 2));
+} else {
+  console.error('未找到 workbench.db 或 ai-usage.json，请先启动一次工作台服务。');
+  process.exit(1);
+}

@@ -30,9 +30,9 @@ function webUrl(value, required = false) {
   if (url.protocol !== 'https:' || url.username || url.password) fail('仅接受不包含账号密码的 HTTPS 网页链接。');
   return url.href;
 }
-function event(state, type, message) {
+function event(state, type, message, maxEvents = 300) {
   state.events.unshift({ id: id(), type, message, createdAt: now() });
-  state.events = state.events.slice(0, 300);
+  state.events = state.events.slice(0, maxEvents);
 }
 
 export function createInitialState() {
@@ -74,7 +74,7 @@ export function calculateTimeBudget(state) {
   return { totalMinutes, usedMinutes, remainingMinutes, activeCount: active.length };
 }
 
-function plan(state, body) {
+function plan(state, body, { maxItems = 500, maxEvents = 300 } = {}) {
   const budget = calculateTimeBudget(state);
   if (Array.isArray(body.items)) {
     if (!body.items.length || body.items.length > 5) fail('一次最多采纳 1 到 5 个选题。');
@@ -103,16 +103,16 @@ function plan(state, body) {
     if (budget.usedMinutes + totalNewMinutes > budget.totalMinutes) {
       fail(`当前已有约 ${budget.usedMinutes} 分钟未完成任务，新选内容需 ${totalNewMinutes} 分钟，超出每周 ${state.profile.weeklyHours} 小时（${budget.totalMinutes} 分钟）预算。请减少勾选或调整每周时间。`);
     }
-    if (state.items.length + candidates.length > 500) fail('本地原型最多保留 500 条内容，请先导出备份。');
+    if (state.items.length + candidates.length > maxItems) fail(`当前工作台最多保留 ${maxItems} 条内容，请先导出备份或清理历史。`);
     state.items.push(...candidates);
-    event(state, 'plan', `已采纳 ${candidates.length} 个规划选题，预计制作 ${totalNewMinutes} 分钟（受每周 ${state.profile.weeklyHours} 小时预算约束）。`);
+    event(state, 'plan', `已采纳 ${candidates.length} 个规划选题，预计制作 ${totalNewMinutes} 分钟（受每周 ${state.profile.weeklyHours} 小时预算约束）。`, maxEvents);
     return;
   }
   const count = integer(body.count ?? 3, '选题数量', 1, 5);
   if (budget.usedMinutes + count * 40 > budget.totalMinutes) {
     fail(`当前还有约 ${budget.usedMinutes} 分钟未完成任务，再加 ${count} 条会超出每周 ${state.profile.weeklyHours} 小时预算。请减少数量或调整预算。`);
   }
-  if (state.items.length + count > 500) fail('本地原型最多保留 500 条内容，请先导出备份。');
+  if (state.items.length + count > maxItems) fail(`当前工作台最多保留 ${maxItems} 条内容，请先导出备份或清理历史。`);
   const available = ideas.filter(idea => !state.items.some(item => item.title === idea.title));
   if (available.length < count) fail(`内置模板只剩 ${available.length} 个未使用选题，请减少数量。更多选题需要后续接入 AI。`);
   const created = available.slice(0, count).map(idea => ({
@@ -120,10 +120,10 @@ function plan(state, body) {
     review: null, publishedUrl: null, publishedAt: null, metrics: null, archived: false, createdAt: now(), updatedAt: now(),
   }));
   state.items.push(...created);
-  event(state, 'plan', `用内置模板创建了 ${created.length} 个选题，预计制作 ${created.length * 40} 分钟（人工估计，非模型预测）。`);
+  event(state, 'plan', `用内置模板创建了 ${created.length} 个选题，预计制作 ${created.length * 40} 分钟（人工估计，非模型预测）。`, maxEvents);
 }
 
-function review(state, item) {
+function review(state, item, maxEvents = 300) {
   if (item.status === 'published') fail('已发布内容不可重新审核。');
   const checks = [];
   if (!item.title.trim() || !item.body.trim()) checks.push({ level: 'blocker', message: '标题和正文不能为空。' });
@@ -167,25 +167,28 @@ function review(state, item) {
   checks.push({ level: 'warning', message: '本次检查只运行本地文字规则，未调用 AI 核查，也未联网核查；请人工核实内容并按平台要求标注 AI 使用情况。' });
   item.review = { revision: item.revision, checks, createdAt: now() };
   item.status = 'reviewed';
-  event(state, 'review', `「${item.title}」完成本地规则检查：${checks.filter(check => check.level === 'blocker').length} 个待修复项。`);
+  event(state, 'review', `「${item.title}」完成本地规则检查：${checks.filter(check => check.level === 'blocker').length} 个待修复项。`, maxEvents);
 }
 
-function editProfile(state, body) {
+function editProfile(state, body, maxEvents = 300) {
   const limits = { name: 80, audience: 300, positioning: 600, platform: 100, tone: 300, goal: 600 };
   for (const [key, max] of Object.entries(limits)) {
     if (own(body, key)) state.profile[key] = text(body[key], '账号资料', max);
   }
   if (own(body, 'weeklyHours')) state.profile.weeklyHours = integer(body.weeklyHours, '每周投入小时数', 1, 40);
-  event(state, 'profile', '账号定位已更新。已有草稿不会被覆盖。');
+  event(state, 'profile', '账号定位已更新。已有草稿不会被覆盖。', maxEvents);
 }
 
-export function mutate(original, method, path, body = {}) {
+export function mutate(original, method, path, body = {}, options = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) fail('请求内容必须是一个对象。');
+  const maxSources = Number.isSafeInteger(options.maxSources) ? options.maxSources : 100;
+  const maxItems = Number.isSafeInteger(options.maxItems) ? options.maxItems : 500;
+  const maxEvents = Number.isSafeInteger(options.maxEvents) ? options.maxEvents : 300;
   const state = structuredClone(original);
-  if (method === 'POST' && path === '/api/profile') editProfile(state, body);
-  else if (method === 'POST' && path === '/api/plan') plan(state, body);
+  if (method === 'POST' && path === '/api/profile') editProfile(state, body, maxEvents);
+  else if (method === 'POST' && path === '/api/plan') plan(state, body, { maxItems, maxEvents });
   else if (method === 'POST' && path === '/api/sources') {
-    if (state.sources.length >= 100) fail('最多保留 100 份参考资料。');
+    if (state.sources.length >= maxSources) fail(`最多保留 ${maxSources} 份参考资料。`);
     const allowedTypes = ['text', 'video_transcript', 'manual_post', 'image_ocr'];
     const sourceType = own(body, 'sourceType') && allowedTypes.includes(body.sourceType) ? body.sourceType : 'text';
     const source = {
@@ -200,7 +203,7 @@ export function mutate(original, method, path, body = {}) {
     state.sources.push(source);
     const typeLabels = { video_transcript: '短视频台词', manual_post: '历史笔记' };
     const label = typeLabels[sourceType] || '资料';
-    event(state, 'source', `已保存${label}「${source.title}」。链接仅作来源记录，不会自动抓取。`);
+    event(state, 'source', `已保存${label}「${source.title}」。链接仅作来源记录，不会自动抓取。`, maxEvents);
   } else {
     const sourceMatch = path.match(/^\/api\/sources\/([^/]+)$/);
     const itemMatch = path.match(/^\/api\/items\/([^/]+)(?:\/(review|approve|publish|metrics|archive|unarchive))?$/);
@@ -209,13 +212,13 @@ export function mutate(original, method, path, body = {}) {
       if (!source) fail('资料不存在。', 404);
       if (state.items.some(item => item.sourceIds.includes(source.id))) fail('该资料已被内容引用，不能删除。');
       state.sources = state.sources.filter(entry => entry.id !== source.id);
-      event(state, 'source', `已删除资料「${source.title}」。`);
+      event(state, 'source', `已删除资料「${source.title}」。`, maxEvents);
     } else if (method === 'DELETE' && itemMatch && !itemMatch[2]) {
       const item = state.items.find(entry => entry.id === itemMatch[1]);
       if (!item) fail('内容不存在。', 404);
       if (item.status === 'published') fail('已发布内容已计入发布历史与数据复盘，不能直接删除。');
       state.items = state.items.filter(entry => entry.id !== item.id);
-      event(state, 'item_delete', `已删除选题「${item.title}」，已释放 ${item.estimatedMinutes} 分钟工时预算。`);
+      event(state, 'item_delete', `已删除选题「${item.title}」，已释放 ${item.estimatedMinutes} 分钟工时预算。`, maxEvents);
     } else if (itemMatch) {
       const item = state.items.find(entry => entry.id === itemMatch[1]);
       if (!item) fail('内容不存在。', 404);
@@ -235,19 +238,19 @@ export function mutate(original, method, path, body = {}) {
         item.revision += 1;
         item.review = null;
         item.status = 'draft';
-        event(state, 'edit', `「${item.title}」保存为第 ${item.revision} 版，需重新检查与确认。`);
-      } else if (method === 'POST' && action === 'review') review(state, item);
+        event(state, 'edit', `「${item.title}」保存为第 ${item.revision} 版，需重新检查与确认。`, maxEvents);
+      } else if (method === 'POST' && action === 'review') review(state, item, maxEvents);
       else if (method === 'POST' && action === 'approve') {
         if (item.status !== 'reviewed' || item.review?.revision !== item.revision) fail('请先对当前版本运行内容检查。');
         if (item.review.checks.some(check => check.level === 'blocker')) fail('请先修复检查中的待修复项，再重新检查。');
         item.status = 'approved';
-        event(state, 'approve', `用户已人工确认「${item.title}」第 ${item.revision} 版，尚未发布到平台。`);
+        event(state, 'approve', `用户已人工确认「${item.title}」第 ${item.revision} 版，尚未发布到平台。`, maxEvents);
       } else if (method === 'POST' && action === 'publish') {
         if (item.status !== 'approved') fail('请先完成检查并人工确认当前版本。');
         item.publishedUrl = webUrl(body.url, true);
         item.publishedAt = now();
         item.status = 'published';
-        event(state, 'publish', `已登记「${item.title}」的人工发布链接；系统没有向平台发送内容，也未验证链接内容。`);
+        event(state, 'publish', `已登记「${item.title}」的人工发布链接；系统没有向平台发送内容，也未验证链接内容。`, maxEvents);
       } else if (method === 'POST' && action === 'metrics') {
         if (item.status !== 'published') fail('请先登记发布，再录入表现数据。');
         item.metrics = {
@@ -256,14 +259,14 @@ export function mutate(original, method, path, body = {}) {
           comments: integer(body.comments, '评论数', 0, 1_000_000_000),
           saves: integer(body.saves, '收藏数', 0, 1_000_000_000), recordedAt: now(),
         };
-        event(state, 'metrics', `已保存「${item.title}」的手动录入数据（累计快照，覆盖上一次数值，不重复累加）。`);
+        event(state, 'metrics', `已保存「${item.title}」的手动录入数据（累计快照，覆盖上一次数值，不重复累加）。`, maxEvents);
       } else if (method === 'POST' && action === 'archive') {
         if (item.status === 'published') fail('已发布内容已归入发布历史，无需重复归档。');
         item.archived = true;
-        event(state, 'archive', `已将「${item.title}」移入归档，不再计入本周工时预算。`);
+        event(state, 'archive', `已将「${item.title}」移入归档，不再计入本周工时预算。`, maxEvents);
       } else if (method === 'POST' && action === 'unarchive') {
         item.archived = false;
-        event(state, 'unarchive', `已将「${item.title}」移回活跃任务列表，重新计入本周工时预算。`);
+        event(state, 'unarchive', `已将「${item.title}」移回活跃任务列表，重新计入本周工时预算。`, maxEvents);
       } else fail('没有这个操作。', 404);
       item.updatedAt = now();
     } else fail('没有这个接口。', 404);
