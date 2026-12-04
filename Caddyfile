@@ -1,0 +1,6 @@
+# 将 SITE_DOMAIN 替换为你的正式域名，例如 content.example.com
+# Caddy 会自动申请并续期 Let's Encrypt HTTPS 证书，并将 X-Forwarded-Proto: https 透传给 Node 服务。
+{$SITE_DOMAIN:localhost} {
+  encode zstd gzip
+  reverse_proxy app:4173
+}

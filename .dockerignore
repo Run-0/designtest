@@ -1,0 +1,15 @@
+node_modules/
+dist/
+data/
+.local/
+.env
+.env.*
+!.env.example
+*.db*
+*.bak*
+*.log
+scratch/
+test/
+evaluation/
+scripts/
+.git/
