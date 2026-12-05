@@ -112,7 +112,10 @@ CREATE TABLE IF NOT EXISTS items (
   ai_json TEXT,
   published_url TEXT,
   published_at TEXT,
+  published_title TEXT,
   metrics_json TEXT,
+  external_record INTEGER NOT NULL DEFAULT 0,
+  note_format TEXT,
   archived INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -274,8 +277,8 @@ function writeFullStateTx(db, state, userId = 1) {
   const upsertItem = db.prepare(`
     INSERT INTO items (
       user_id, id, title, angle, reason, estimated_minutes, status, body, revision,
-      review_json, ai_json, published_url, published_at, metrics_json, archived, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      review_json, ai_json, published_url, published_at, published_title, metrics_json, external_record, note_format, archived, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, id) DO UPDATE SET
       title = excluded.title,
       angle = excluded.angle,
@@ -288,7 +291,10 @@ function writeFullStateTx(db, state, userId = 1) {
       ai_json = excluded.ai_json,
       published_url = excluded.published_url,
       published_at = excluded.published_at,
+      published_title = excluded.published_title,
       metrics_json = excluded.metrics_json,
+      external_record = excluded.external_record,
+      note_format = excluded.note_format,
       archived = excluded.archived,
       created_at = excluded.created_at,
       updated_at = excluded.updated_at
@@ -311,7 +317,10 @@ function writeFullStateTx(db, state, userId = 1) {
       item.ai === undefined || item.ai === null ? null : JSON.stringify(item.ai),
       item.publishedUrl,
       item.publishedAt,
+      item.publishedTitle ?? null,
       item.metrics === null ? null : JSON.stringify(item.metrics),
+      item.externalRecord ? 1 : 0,
+      item.noteFormat ?? null,
       item.archived ? 1 : 0,
       item.createdAt,
       item.updatedAt,
@@ -384,7 +393,10 @@ function readFullState(db, userId = 1) {
       review: parseJsonColumn(r.review_json, null),
       publishedUrl: r.published_url ?? null,
       publishedAt: r.published_at ?? null,
+      ...(r.published_title ? { publishedTitle: r.published_title } : {}),
       metrics: parseJsonColumn(r.metrics_json, null),
+      ...(r.external_record ? { externalRecord: true } : {}),
+      ...(r.note_format ? { noteFormat: r.note_format } : {}),
       archived: Boolean(r.archived),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
@@ -646,6 +658,16 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
       runInTransaction(instance, () => {
         const nowIso = new Date().toISOString();
         instance.exec(SCHEMA_V2_SQL);
+        const itemCols = new Set(instance.prepare('PRAGMA table_info(items)').all().map(c => c.name));
+        if (!itemCols.has('external_record')) {
+          instance.exec('ALTER TABLE items ADD COLUMN external_record INTEGER NOT NULL DEFAULT 0');
+        }
+        if (!itemCols.has('note_format')) {
+          instance.exec('ALTER TABLE items ADD COLUMN note_format TEXT');
+        }
+        if (!itemCols.has('published_title')) {
+          instance.exec('ALTER TABLE items ADD COLUMN published_title TEXT');
+        }
         instance.exec(INDEXES_V2_SQL);
         ensureLocalPlaceholderUserTx(instance, nowIso);
         ensureUserAiGuardTx(instance, 1, nowIso);

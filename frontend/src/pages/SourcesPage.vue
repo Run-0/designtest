@@ -243,7 +243,7 @@
 import { ref, computed, watch } from 'vue';
 import { NTag, NButton, NEmpty, NInput, NAlert, NSelect } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
-import { formatDate, formatNumber, safeUrl, sortNewest } from '../composables/useWorkbench.js';
+import { formatDate, formatNumber, safeUrl, sortNewest, arrayBufferToBase64 } from '../composables/useWorkbench.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -328,16 +328,6 @@ async function deleteSource(source) {
     await props.wb.writeState(`/api/sources/${encodeURIComponent(source.id)}`, 'DELETE', {});
     props.wb.showToast('已删除资料。');
   });
-}
-
-function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  const chunk = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
 }
 
 function triggerDocPick() {

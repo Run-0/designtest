@@ -93,7 +93,7 @@
             type="button"
             @click="$emit('navigate', 'publish')"
           >
-            <span class="nav-label">待发布登记</span>
+            <span class="nav-label">发布管理</span>
           </button>
           <button
             class="nav-link"

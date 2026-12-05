@@ -13,6 +13,7 @@ import {
   retrieveChunks,
   reciprocalRankFusion,
   verifyDraftAgainstSources,
+  diagnosePerformanceWithAi,
 } from '../ai-workflow.mjs';
 
 // 全部为模拟响应与隔离目录；不调用外部模型、不读取真实数据或凭据。
@@ -772,4 +773,133 @@ test('知识库内容重叠检测与历史覆盖避重：识别跨资料重叠�
 
   const archivedCand = planRes.candidates[2];
   assert.equal(archivedCand.overlapInfo.duplicateRisk, false, '关联已归档草稿的选题不应被判撞车');
+});
+
+test('diagnosePerformanceWithAi：无数据时免费拦截，正常漏斗诊断校验结构与虚构资料拦截', async t => {
+  const f = await fixture(t);
+  // 1) 无任何已录入数据时在调用模型前拒绝
+  await assert.rejects(
+    diagnosePerformanceWithAi(f.ai, f.state, { trendHint: '参考热点标题' }),
+    /至少 1 条/,
+  );
+  assert.equal(f.chats.length, 0);
+
+  // 2) 填入真实漏斗样本并校验非法 trendHint 长度
+  f.state.sources = [{ id: 'src-math', title: '高数错题库', content: '常见换元求导陷阱整理。', kind: 'user' }];
+  f.state.items = [
+    {
+      id: 'pub-a',
+      title: '专升本积分02',
+      status: 'published',
+      archived: false,
+      noteFormat: '图文',
+      publishedAt: '2026-12-04T10:00:54.000Z',
+      publishedUrl: 'https://example.com/1',
+      review: { revision: 1, createdAt: '2026-12-04T09:00:00Z', checks: [{ level: 'pass', message: 'ok' }] },
+      revision: 1,
+      body: '正文',
+      angle: '换元',
+      reason: '高频',
+      estimatedMinutes: 30,
+      sourceIds: ['src-math'],
+      createdAt: '2026-12-04T08:00:00Z',
+      updatedAt: '2026-12-04T10:00:54Z',
+      metrics: {
+        views: 318,
+        likes: 10,
+        comments: 6,
+        saves: 4,
+        impressions: 1308,
+        coverCtr: 0.199,
+        shares: 0,
+        newFollowers: 0,
+        avgWatchSeconds: 11,
+        danmaku: 0,
+        recordedAt: '2026-12-05T08:00:00Z',
+      },
+    },
+    {
+      id: 'pub-b',
+      title: '每日一积03',
+      status: 'published',
+      externalRecord: true,
+      archived: false,
+      noteFormat: '图文',
+      publishedAt: '2026-12-04T12:00:33.000Z',
+      publishedUrl: null,
+      review: null,
+      revision: 1,
+      body: '',
+      angle: '外部记录',
+      reason: '外部导入',
+      estimatedMinutes: 15,
+      sourceIds: [],
+      createdAt: '2026-12-04T12:00:33Z',
+      updatedAt: '2026-12-05T08:00:00Z',
+      metrics: {
+        views: 161,
+        likes: 5,
+        comments: 3,
+        saves: 4,
+        impressions: 622,
+        coverCtr: 0.154,
+        shares: 0,
+        newFollowers: 1,
+        avgWatchSeconds: 16,
+        danmaku: 0,
+        recordedAt: '2026-12-05T08:00:00Z',
+      },
+    },
+  ];
+
+  await assert.rejects(
+    diagnosePerformanceWithAi(f.ai, f.state, { trendHint: '太'.repeat(1205) }),
+    /1200 字以内/,
+  );
+
+  f.replies = [JSON.stringify({
+    status: 'diagnosed',
+    sampleCaveat: '当前仅有 2 篇内容样本，不能推断因果，也不能保证涨粉。',
+    headlineDiagnosis: '封面点击率约 15%-20% 表现稳健，但观看时长在 11-16 秒区间，评论互动和涨粉引导有优化空间。',
+    funnelFindings: [
+      { stage: '封面点击率', level: 'strength', message: '专升本积分02 达到 19.9%，说明痛点+编号标题有效。' },
+      { stage: '涨粉效率', level: 'bottleneck', message: '累计观看 479 次仅涨粉 1 人，建议在尾图补充清晰系列关注引导。' },
+    ],
+    nextTopics: [
+      {
+        title: '专升本积分04｜换元忘改上下限避坑卡',
+        angle: '延续编号标题钩子，尾图加入明天的每日一积预告和关注指引',
+        reason: '结合 19.9% 高点击题型与低涨粉痛点测试系列连载引导效果',
+        estimatedMinutes: 35,
+        sourceIds: ['src-math', 'fake-hallucinated-id'],
+      },
+      {
+        title: '3 步拆解考研定积分对称区间秒杀',
+        angle: '借鉴热点数字步骤钩子对比测试封面 CTR',
+        reason: '目前知识库尚无考研真题原卷，需先补充例题再成稿',
+        estimatedMinutes: 40,
+        sourceIds: ['another-fake-id'],
+      },
+    ],
+    trendHookNotes: '可借鉴数字步骤句式，但题目必须出自本地错题库，不得硬蹭无关热点。',
+  })];
+
+  const diag = await diagnosePerformanceWithAi(f.ai, f.state, { trendHint: '热点句式：3步看懂高数最难陷阱' });
+  assert.equal(f.chats.length, 1);
+  assert.ok(Buffer.byteLength(f.chats[0].messages[1].content, 'utf8') < 11000);
+  const sent = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(sent.funnelOverview.measuredCount, 2);
+  assert.equal(sent.funnelOverview.funnelTotals.impressions, 1930);
+  assert.equal(sent.externalTrendHint, '热点句式：3步看懂高数最难陷阱');
+
+  assert.equal(diag.funnelFindings.length, 2);
+  assert.equal(diag.nextTopics.length, 2);
+  assert.deepEqual(diag.nextTopics[0].sourceIds, ['src-math'], '幻觉 sourceId 必须被严格过滤');
+  assert.equal(diag.nextTopics[0].needsMaterials, false);
+  assert.deepEqual(diag.nextTopics[1].sourceIds, []);
+  assert.equal(diag.nextTopics[1].needsMaterials, true);
+
+  // 3) 非法 JSON 返回安全拒绝
+  f.replies = ['not json at all'];
+  await assert.rejects(diagnosePerformanceWithAi(f.ai, f.state, {}), /有效 JSON/);
 });

@@ -12,8 +12,9 @@ import {
   DEFAULT_DAILY_LIMIT_CNY,
   buildPresetProvidersList,
 } from './ai-client.mjs';
-import { generateAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources } from './ai-workflow.mjs';
+import { generateAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources, diagnosePerformanceWithAi } from './ai-workflow.mjs';
 import { extractDocumentSource } from './document-importer.mjs';
+import { extractMetricsFromInput, matchImportedMetricRows } from './metrics-importer.mjs';
 import { createJsonStore } from './store.mjs';
 import { createSqliteStore } from './sqlite-store.mjs';
 import { loadRuntimeConfig } from './env-config.mjs';
@@ -475,6 +476,58 @@ export function createApp({
           const input = await bodyOf(req, 3 * 1024 * 1024);
           if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('文件导入请求格式错误。');
           return json(res, 200, extractDocumentSource({ fileName: input.fileName, base64: input.base64 }));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/report/import-preview') {
+          const input = await bodyOf(req, 3 * 1024 * 1024);
+          if (!input || typeof input !== 'object' || Array.isArray(input)
+            || Object.keys(input).some(k => !['fileName', 'base64', 'rawText'].includes(k))) {
+            throw new InputError('数据表格解析请求格式无效。');
+          }
+          const extracted = extractMetricsFromInput({
+            fileName: input.fileName,
+            base64: input.base64,
+            rawText: input.rawText,
+          });
+          const stateSnapshot = activeStore.load(userId);
+          const matched = matchImportedMetricRows(extracted.rows, stateSnapshot.items);
+          return json(res, 200, {
+            sourceKind: extracted.sourceKind,
+            importedRowCount: extracted.rows.length,
+            matchedCount: matched.matchedCount,
+            unmatchedCount: matched.unmatchedCount,
+            rows: matched.rows,
+          });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/report/import-apply') {
+          const input = await bodyOf(req, 512 * 1024);
+          const currentState = activeStore.load(userId);
+          const updated = mutate(currentState, 'POST', '/api/report/import-apply', input, activeStore.limits);
+          activeStore.save(updated, userId);
+          return json(res, 200, updated);
+        }
+        if (req.method === 'POST' && url.pathname === '/api/report/ai-diagnose') {
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input)
+            || Object.keys(input).some(k => !['trendHint', 'focus'].includes(k))) {
+            throw new InputError('AI 复盘诊断请求参数无效。');
+          }
+          const stateSnapshot = activeStore.load(userId);
+          if (report(stateSnapshot).measuredCount < 1) {
+            throw new InputError('请先导入小红书数据或手动录入至少 1 条已发布表现数据，再发起 AI 复盘诊断（本次未调用模型也未扣费）。');
+          }
+          if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
+          const availability = connectionStatus(userId).availability;
+          if (!availability.canGenerateDraft) {
+            throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
+          }
+          aiOperations.add(userId);
+          try {
+            const diagnosis = await diagnosePerformanceWithAi(scopedAi, stateSnapshot, {
+              trendHint: input.trendHint ?? '',
+              focus: input.focus ?? '',
+            });
+            return json(res, 200, diagnosis);
+          } finally { aiOperations.delete(userId); }
         }
         if (req.method === 'POST' && url.pathname === '/api/plan/ai-suggest') {
           const input = await bodyOf(req);

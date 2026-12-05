@@ -46,12 +46,36 @@ export function validStoredState(state, limits = STORAGE_LIMITS.json) {
         !['idea', 'draft', 'reviewed', 'approved', 'published'].includes(item.status) || !date(item.createdAt) || !date(item.updatedAt) ||
         !Array.isArray(item.sourceIds) || !item.sourceIds.every(sourceId => sources.has(sourceId))) return false;
     if (item.archived !== undefined && typeof item.archived !== 'boolean') return false;
+    if (item.externalRecord !== undefined && typeof item.externalRecord !== 'boolean') return false;
+    if (item.noteFormat !== undefined && item.noteFormat !== null && !string(item.noteFormat, 30, true)) return false;
+    if (item.publishedTitle !== undefined && item.publishedTitle !== null && !string(item.publishedTitle, 200, true)) return false;
     if (item.review !== null && (!object(item.review) || !number(item.review.revision, 0, item.revision) || !date(item.review.createdAt) ||
         !Array.isArray(item.review.checks) || !item.review.checks.every(check => object(check) && ['pass', 'warning', 'blocker'].includes(check.level) && string(check.message, 2000)))) return false;
-    if (['reviewed', 'approved', 'published'].includes(item.status) && item.review?.revision !== item.revision) return false;
-    if (['approved', 'published'].includes(item.status) && item.review.checks.some(check => check.level === 'blocker')) return false;
-    if (item.status === 'published' ? !url(item.publishedUrl) || !date(item.publishedAt) : item.publishedUrl !== null || item.publishedAt !== null || item.metrics !== null) return false;
-    if (item.metrics !== null && (!object(item.metrics) || !date(item.metrics.recordedAt) || !['views', 'likes', 'comments', 'saves'].every(key => number(item.metrics[key], 0, 1_000_000_000)))) return false;
+    if (item.externalRecord === true) {
+      if (item.status !== 'published' || item.review !== null || item.publishedUrl !== null || !date(item.publishedAt)) return false;
+    } else {
+      if (['reviewed', 'approved', 'published'].includes(item.status) && item.review?.revision !== item.revision) return false;
+      if (['approved', 'published'].includes(item.status) && item.review.checks.some(check => check.level === 'blocker')) return false;
+      if (item.status === 'published' ? !url(item.publishedUrl) || !date(item.publishedAt) : item.publishedUrl !== null || item.publishedAt !== null || item.metrics !== null) return false;
+    }
+    const validMetricCore = entry => {
+      if (!object(entry) || !date(entry.recordedAt) || !['views', 'likes', 'comments', 'saves'].every(key => number(entry[key], 0, 1_000_000_000))) return false;
+      for (const optInt of ['impressions', 'shares', 'newFollowers', 'danmaku']) {
+        if (entry[optInt] !== undefined && entry[optInt] !== null && !number(entry[optInt], 0, 1_000_000_000)) return false;
+      }
+      if (entry.avgWatchSeconds !== undefined && entry.avgWatchSeconds !== null && !number(entry.avgWatchSeconds, 0, 86400)) return false;
+      if (entry.coverCtr !== undefined && entry.coverCtr !== null && (typeof entry.coverCtr !== 'number' || !Number.isFinite(entry.coverCtr) || entry.coverCtr < 0 || entry.coverCtr > 1)) return false;
+      if (entry.source !== undefined && !['manual', 'xiaohongshu_export', 'table_paste'].includes(entry.source)) return false;
+      return true;
+    };
+    if (item.metrics !== null) {
+      if (!validMetricCore(item.metrics)) return false;
+      if (item.metrics.noteFormat !== undefined && item.metrics.noteFormat !== null && !string(item.metrics.noteFormat, 30, true)) return false;
+      if (item.metrics.history !== undefined) {
+        if (!Array.isArray(item.metrics.history) || item.metrics.history.length > 90) return false;
+        if (!item.metrics.history.every(h => object(h) && typeof h.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(h.date) && validMetricCore(h))) return false;
+      }
+    }
     if (item.ai !== undefined && item.ai !== null) {
       const ai = item.ai;
       if (!object(ai) || !string(ai.provider, 40) || !string(ai.model, 80) || !date(ai.createdAt)) return false;

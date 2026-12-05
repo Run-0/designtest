@@ -170,6 +170,96 @@ function review(state, item, maxEvents = 300) {
   event(state, 'review', `「${item.title}」完成本地规则检查：${checks.filter(check => check.level === 'blocker').length} 个待修复项。`, maxEvents);
 }
 
+function optionalInteger(value, label, min, max) {
+  if (value === undefined || value === null || value === '') return null;
+  return integer(value, label, min, max);
+}
+function optionalUnitFloat(value, label) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+    fail(`${label}须为 0 到 1 之间的小数。`);
+  }
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+function optionalIsoDate(value, label = '发布时间') {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') fail(`${label}格式无效。`);
+  const clean = value.trim();
+  if (!clean) return null;
+  const ts = Date.parse(clean);
+  if (!Number.isFinite(ts)) fail(`${label}不是有效时间。`);
+  return new Date(ts).toISOString();
+}
+export function beijingDayKey(iso = now()) {
+  const ms = Date.parse(iso);
+  const safeMs = Number.isFinite(ms) ? ms : Date.now();
+  return new Date(safeMs + 8 * 3600_000).toISOString().slice(0, 10);
+}
+function buildMetricsSnapshot(body, existingMetrics = null, defaultSource = 'manual') {
+  const source = ['manual', 'xiaohongshu_export', 'table_paste'].includes(body.source)
+    ? body.source
+    : defaultSource;
+  const recordedAt = now();
+  const resolveOpt = (key, parser, ...args) => (
+    own(body, key) ? parser(body[key], ...args) : (existingMetrics?.[key] ?? null)
+  );
+  const core = {
+    views: integer(body.views, '浏览量', 0, 1_000_000_000),
+    likes: integer(body.likes, '点赞数', 0, 1_000_000_000),
+    comments: integer(body.comments, '评论数', 0, 1_000_000_000),
+    saves: integer(body.saves, '收藏数', 0, 1_000_000_000),
+    impressions: resolveOpt('impressions', optionalInteger, '曝光量', 0, 1_000_000_000),
+    coverCtr: resolveOpt('coverCtr', optionalUnitFloat, '封面点击率'),
+    shares: resolveOpt('shares', optionalInteger, '分享数', 0, 1_000_000_000),
+    newFollowers: resolveOpt('newFollowers', optionalInteger, '涨粉数', 0, 1_000_000_000),
+    avgWatchSeconds: resolveOpt('avgWatchSeconds', optionalInteger, '人均观看时长', 0, 86400),
+    danmaku: resolveOpt('danmaku', optionalInteger, '弹幕数', 0, 1_000_000_000),
+    source,
+  };
+  const cleanFormat = own(body, 'noteFormat')
+    ? (text(body.noteFormat ?? '', '体裁', 30, false) || null)
+    : (existingMetrics?.noteFormat ?? null);
+
+  // 同一个北京时间自然日重复录入时直接覆盖当天快照，防止历史趋势序列和累计口径混淆。
+  const dayKey = beijingDayKey(recordedAt);
+  let history = Array.isArray(existingMetrics?.history)
+    ? existingMetrics.history.map(entry => ({ ...entry }))
+    : [];
+  if (!history.length && existingMetrics && Number.isSafeInteger(existingMetrics.views)) {
+    const prevDate = beijingDayKey(existingMetrics.recordedAt);
+    if (prevDate !== dayKey) {
+      history.push({
+        date: prevDate,
+        recordedAt: existingMetrics.recordedAt,
+        views: existingMetrics.views,
+        likes: existingMetrics.likes,
+        comments: existingMetrics.comments,
+        saves: existingMetrics.saves,
+        impressions: existingMetrics.impressions ?? null,
+        coverCtr: existingMetrics.coverCtr ?? null,
+        shares: existingMetrics.shares ?? null,
+        newFollowers: existingMetrics.newFollowers ?? null,
+        avgWatchSeconds: existingMetrics.avgWatchSeconds ?? null,
+        danmaku: existingMetrics.danmaku ?? null,
+        source: existingMetrics.source || 'manual',
+      });
+    }
+  }
+  const daySnapshot = { date: dayKey, recordedAt, ...core };
+  const idx = history.findIndex(entry => entry.date === dayKey);
+  if (idx >= 0) history[idx] = daySnapshot;
+  else history.push(daySnapshot);
+  history.sort((a, b) => a.date.localeCompare(b.date));
+  history = history.slice(-90);
+
+  return {
+    ...core,
+    noteFormat: cleanFormat,
+    recordedAt,
+    history,
+  };
+}
+
 function editProfile(state, body, maxEvents = 300) {
   const limits = { name: 80, audience: 300, positioning: 600, platform: 100, tone: 300, goal: 600 };
   for (const [key, max] of Object.entries(limits)) {
@@ -177,6 +267,82 @@ function editProfile(state, body, maxEvents = 300) {
   }
   if (own(body, 'weeklyHours')) state.profile.weeklyHours = integer(body.weeklyHours, '每周投入小时数', 1, 40);
   event(state, 'profile', '账号定位已更新。已有草稿不会被覆盖。', maxEvents);
+}
+
+function importMetricsBatch(state, body, { maxItems = 500, maxEvents = 300 } = {}) {
+  const sourceKind = ['xiaohongshu_export', 'table_paste'].includes(body.sourceKind)
+    ? body.sourceKind
+    : 'xiaohongshu_export';
+  const updates = body.updates === undefined ? [] : body.updates;
+  const createExternal = body.createExternal === undefined ? [] : body.createExternal;
+  if (!Array.isArray(updates) || !Array.isArray(createExternal)) {
+    fail('导入请求中的更新列表或外部记录列表格式无效。');
+  }
+  if (!updates.length && !createExternal.length) {
+    fail('请至少勾选一条需要导入的笔记数据。');
+  }
+  if (updates.length > 500 || createExternal.length > 500) {
+    fail('单次批量导入最多处理 500 条更新与 500 条新增记录。');
+  }
+  if (state.items.length + createExternal.length > maxItems) {
+    fail(`当前条目加新增外部记录会超过 ${maxItems} 条上限，请清理归档或分批导入。`);
+  }
+
+  const seenIds = new Set();
+  for (const entry of updates) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail('更新条目格式无效。');
+    const itemId = text(entry.itemId, '目标条目编号', 100);
+    if (seenIds.has(itemId)) fail('同一次导入包含重复的目标条目，请合并后再试。');
+    seenIds.add(itemId);
+    const item = state.items.find(row => row.id === itemId && !row.archived);
+    if (!item) fail(`找不到对应的活跃内容（${itemId}）。`, 404);
+    if (item.status !== 'published') {
+      fail(`「${item.title}」尚未在本工作台登记发布；请先在待发布页登记，或改为导入外部历史发布记录。`);
+    }
+    const nextMetrics = buildMetricsSnapshot(entry, item.metrics, sourceKind);
+    item.metrics = nextMetrics;
+    if (nextMetrics.noteFormat) item.noteFormat = nextMetrics.noteFormat;
+    if (entry.bindPublishedTitle === true && typeof entry.title === 'string') {
+      const boundTitle = text(entry.title, '笔记标题', 200, false);
+      if (boundTitle && boundTitle !== item.title) {
+        item.publishedTitle = boundTitle;
+      }
+    }
+    item.updatedAt = now();
+  }
+
+  for (const entry of createExternal) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail('外部记录条目格式无效。');
+    const title = text(entry.title, '笔记标题', 200);
+    const publishedAt = optionalIsoDate(entry.publishedAt, '首次发布时间') || now();
+    const noteFormat = text(entry.noteFormat ?? '', '体裁', 30, false) || null;
+    const metrics = buildMetricsSnapshot({ ...entry, noteFormat: noteFormat || '' }, null, sourceKind);
+    const ts = now();
+    state.items.push({
+      id: id(),
+      externalRecord: true,
+      noteFormat,
+      title,
+      body: '',
+      angle: '外部平台发布记录（由小红书数据表导入）',
+      reason: '补充全量平台发布样本用于漏斗与复盘分析（非本工作台起草/审核稿件）',
+      estimatedMinutes: 15,
+      status: 'published',
+      revision: 1,
+      review: null,
+      sourceIds: [],
+      createdAt: publishedAt,
+      updatedAt: ts,
+      publishedUrl: null,
+      publishedAt,
+      metrics,
+    });
+  }
+
+  const parts = [];
+  if (updates.length) parts.push(`更新 ${updates.length} 条已有已发布笔记`);
+  if (createExternal.length) parts.push(`新增 ${createExternal.length} 条外部历史发布记录`);
+  event(state, 'metrics_import', `已批量导入小红书数据（${parts.join('，')}；累计快照按自然日覆盖，不重复累加）。`, maxEvents);
 }
 
 export function mutate(original, method, path, body = {}, options = {}) {
@@ -187,6 +353,7 @@ export function mutate(original, method, path, body = {}, options = {}) {
   const state = structuredClone(original);
   if (method === 'POST' && path === '/api/profile') editProfile(state, body, maxEvents);
   else if (method === 'POST' && path === '/api/plan') plan(state, body, { maxItems, maxEvents });
+  else if (method === 'POST' && path === '/api/report/import-apply') importMetricsBatch(state, body, { maxItems, maxEvents });
   else if (method === 'POST' && path === '/api/sources') {
     if (state.sources.length >= maxSources) fail(`最多保留 ${maxSources} 份参考资料。`);
     const allowedTypes = ['text', 'video_transcript', 'manual_post', 'image_ocr'];
@@ -206,7 +373,7 @@ export function mutate(original, method, path, body = {}, options = {}) {
     event(state, 'source', `已保存${label}「${source.title}」。链接仅作来源记录，不会自动抓取。`, maxEvents);
   } else {
     const sourceMatch = path.match(/^\/api\/sources\/([^/]+)$/);
-    const itemMatch = path.match(/^\/api\/items\/([^/]+)(?:\/(review|approve|publish|metrics|archive|unarchive))?$/);
+    const itemMatch = path.match(/^\/api\/items\/([^/]+)(?:\/(review|approve|publish|published-title|metrics|archive|unarchive))?$/);
     if (method === 'DELETE' && sourceMatch) {
       const source = state.sources.find(entry => entry.id === sourceMatch[1]);
       if (!source) fail('资料不存在。', 404);
@@ -248,17 +415,23 @@ export function mutate(original, method, path, body = {}, options = {}) {
       } else if (method === 'POST' && action === 'publish') {
         if (item.status !== 'approved') fail('请先完成检查并人工确认当前版本。');
         item.publishedUrl = webUrl(body.url, true);
+        const rawPubTitle = own(body, 'publishedTitle') && body.publishedTitle !== null
+          ? text(body.publishedTitle, '实际发布标题', 200, false)
+          : '';
+        item.publishedTitle = rawPubTitle && rawPubTitle !== item.title ? rawPubTitle : null;
         item.publishedAt = now();
         item.status = 'published';
-        event(state, 'publish', `已登记「${item.title}」的人工发布链接；系统没有向平台发送内容，也未验证链接内容。`, maxEvents);
+        event(state, 'publish', `已登记「${item.publishedTitle || item.title}」的人工发布链接；系统没有向平台发送内容，也未验证链接内容。`, maxEvents);
+      } else if (method === 'PATCH' && action === 'published-title') {
+        if (item.status !== 'published') fail('仅已发布记录支持设置平台实际发布标题。');
+        const nextPubTitle = text(body.publishedTitle ?? '', '平台实际发布标题', 200, false);
+        item.publishedTitle = nextPubTitle && nextPubTitle !== item.title ? nextPubTitle : null;
+        event(state, 'publish', `已更新「${item.title}」的平台发布标题别名${item.publishedTitle ? `为「${item.publishedTitle}」` : '（恢复与原草稿一致）'}。`, maxEvents);
       } else if (method === 'POST' && action === 'metrics') {
         if (item.status !== 'published') fail('请先登记发布，再录入表现数据。');
-        item.metrics = {
-          views: integer(body.views, '浏览量', 0, 1_000_000_000),
-          likes: integer(body.likes, '点赞数', 0, 1_000_000_000),
-          comments: integer(body.comments, '评论数', 0, 1_000_000_000),
-          saves: integer(body.saves, '收藏数', 0, 1_000_000_000), recordedAt: now(),
-        };
+        const nextMetrics = buildMetricsSnapshot(body, item.metrics, 'manual');
+        item.metrics = nextMetrics;
+        if (nextMetrics.noteFormat) item.noteFormat = nextMetrics.noteFormat;
         event(state, 'metrics', `已保存「${item.title}」的手动录入数据（累计快照，覆盖上一次数值，不重复累加）。`, maxEvents);
       } else if (method === 'POST' && action === 'archive') {
         if (item.status === 'published') fail('已发布内容已归入发布历史，无需重复归档。');
@@ -277,14 +450,76 @@ export function mutate(original, method, path, body = {}, options = {}) {
 export function report(state) {
   const published = state.items.filter(item => item.status === 'published');
   const rows = published.filter(item => item.metrics).map(item => {
-    const { views, likes, comments, saves } = item.metrics;
+    const m = item.metrics;
+    const { views, likes, comments, saves } = m;
     const interactions = likes + comments + saves;
-    return { id: item.id, title: item.title, views, likes, comments, saves, interactions, rate: views > 0 ? interactions / views : null };
+    return {
+      id: item.id,
+      title: item.title,
+      publishedTitle: item.publishedTitle ?? null,
+      views,
+      likes,
+      comments,
+      saves,
+      interactions,
+      rate: views > 0 ? interactions / views : null,
+      impressions: m.impressions ?? null,
+      coverCtr: m.coverCtr ?? null,
+      shares: m.shares ?? null,
+      newFollowers: m.newFollowers ?? null,
+      avgWatchSeconds: m.avgWatchSeconds ?? null,
+      danmaku: m.danmaku ?? null,
+      noteFormat: item.noteFormat ?? m.noteFormat ?? null,
+      externalRecord: Boolean(item.externalRecord),
+      source: m.source || 'manual',
+      publishedAt: item.publishedAt,
+      recordedAt: m.recordedAt,
+      snapshotCount: Array.isArray(m.history) && m.history.length ? m.history.length : 1,
+    };
   });
   const totals = rows.reduce((sum, row) => {
     for (const key of ['views', 'likes', 'comments', 'saves']) sum[key] += row[key];
     return sum;
   }, { views: 0, likes: 0, comments: 0, saves: 0 });
+
+  let impressions = 0;
+  let impressionsCount = 0;
+  let ctrSum = 0;
+  let ctrMeasuredCount = 0;
+  let shares = 0;
+  let newFollowers = 0;
+  let danmaku = 0;
+  let watchSum = 0;
+  let watchMeasuredCount = 0;
+  for (const row of rows) {
+    if (typeof row.impressions === 'number') {
+      impressions += row.impressions;
+      impressionsCount += 1;
+    }
+    if (typeof row.coverCtr === 'number') {
+      ctrSum += row.coverCtr;
+      ctrMeasuredCount += 1;
+    }
+    if (typeof row.shares === 'number') shares += row.shares;
+    if (typeof row.newFollowers === 'number') newFollowers += row.newFollowers;
+    if (typeof row.danmaku === 'number') danmaku += row.danmaku;
+    if (typeof row.avgWatchSeconds === 'number') {
+      watchSum += row.avgWatchSeconds;
+      watchMeasuredCount += 1;
+    }
+  }
+  const funnelTotals = {
+    impressions,
+    impressionsCount,
+    avgCoverCtr: ctrMeasuredCount > 0 ? Math.round((ctrSum / ctrMeasuredCount) * 1_000_000) / 1_000_000 : null,
+    ctrMeasuredCount,
+    shares,
+    newFollowers,
+    danmaku,
+    avgWatchSeconds: watchMeasuredCount > 0 ? Math.round(watchSum / watchMeasuredCount) : null,
+    watchMeasuredCount,
+  };
+
   const bestRow = rows.filter(row => row.views > 0).sort((a, b) => b.rate - a.rate || b.views - a.views)[0];
   const recommendations = [];
   if (!rows.length) recommendations.push('尚未录入已发布内容的数据。先手动发布并登记，再录入同一观察周期的数据；不要用虚构数字代替真实实验。');
@@ -294,10 +529,13 @@ export function report(state) {
     if (rows.some(row => row.views === 0 && row.interactions > 0)) recommendations.push('存在浏览量为 0、互动量却大于 0 的记录，请检查统计口径或录入数值；这类记录不计算互动率。');
     if (rows.some(row => row.rate > 1)) recommendations.push('部分互动率超过 100%。同一人可多次互动，此指标不是独立用户占比；也请检查录入口径。');
     if (!bestRow) recommendations.push('当前浏览量均为 0，无法计算互动率，请等待有效数据。');
+    if (impressionsCount > 0 && funnelTotals.avgCoverCtr !== null) {
+      recommendations.push(`已记录 ${impressionsCount} 条曝光与 ${ctrMeasuredCount} 条封面点击率（平均 ${(funnelTotals.avgCoverCtr * 100).toFixed(1)}%），可结合下方 AI 漏斗诊断定位曝光或点击环节瓶颈。`);
+    }
   }
   recommendations.push('请比较发布后相同时间长度的数据。这里是本地统计与规则提示，不是 AI 分析；不代表平台实时数据，也不能保证涨粉。');
   return {
-    publishedCount: published.length, measuredCount: rows.length, totals,
+    publishedCount: published.length, measuredCount: rows.length, totals, funnelTotals,
     interactionRate: totals.views > 0 ? (totals.likes + totals.comments + totals.saves) / totals.views : null,
     best: bestRow ? { id: bestRow.id, title: bestRow.title, views: bestRow.views, interactions: bestRow.interactions, rate: bestRow.rate } : null,
     recommendations, rows,

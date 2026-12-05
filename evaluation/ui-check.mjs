@@ -355,24 +355,149 @@ const PAGE_SCRIPT = String.raw`async () => {
     $('#exit-approved-studio-btn').click();
     await waitFor(() => shown($('#editor-empty')) && shown($('#empty-go-publish-btn')), '点保留待发布并腾空后应清出创作空间且保持待发布队列');
     $('#empty-go-publish-btn').click();
-    await waitFor(() => document.querySelector('.publish-register-bar input') !== null, '跳转待发布登记表单失败');
-    set('.publish-register-bar input', 'https://example.com/browser-regression-not-a-real-post');
+    await waitFor(() => document.querySelector('.publish-url-input') !== null, '跳转发布管理登记表单失败');
+    set('.publish-url-input', 'https://example.com/browser-regression-not-a-real-post');
+    set('.publish-title-input', '专升本｜每日一积03');
     $('.publish-register-bar button[type="submit"]').click();
     await waitIdle();
     await go('studio');
     await waitFor(() => shown($('#editor-empty')) && !shown($('#editor-content')), '已发布内容仍停留在创作空间中');
-    await go('report');
-    await waitFor(() => document.querySelectorAll('.publish-history-row').length > 0, '数据复盘未显示已发布历史');
-    await waitFor(() => Boolean($('#metrics-item')) && !$('#metrics-item').textContent.includes('请选择'), '复盘下拉未加载');
-    set('#metrics-form [name="views"]', '100');
-    set('#metrics-form [name="likes"]', '15');
-    set('#metrics-form [name="comments"]', '3');
-    set('#metrics-form [name="saves"]', '2');
-    $('#metrics-form').requestSubmit();
-    await waitIdle();
-    await waitFor(() => $('#report-rows').textContent.includes('20%'), '互动率未显示 20%');
+
+    // 验证已发布记录已独立迁入「发布管理 -> 已发布记录」页签，且展示修改后的平台标题与原草稿
+    await go('publish');
+    $('[data-publish-tab="history"]').click();
+    await waitFor(() => document.querySelectorAll('.publish-history-row').length > 0, '发布管理-已发布记录未显示刚发布的内容');
+    if (!$('#publish-history-list').textContent.includes('专升本｜每日一积03') || !$('#publish-history-list').textContent.includes('创作原稿标题')) {
+      throw new Error('已发布记录未正确展示实际平台标题别名与原草稿标题');
+    }
     document.querySelector('.publish-history-row').click();
     await waitFor(() => shown($('#page-studio')) && shown($('#studio-readonly-banner')), '从已发布列表点击未能以只读模式打开');
+  });
+
+  await step('文件上传导入小红书表格（别名自动对齐+外部记录）与 AI 诊断一键建选题', async () => {
+    await go('report');
+    await waitFor(() => shown($('#xhs-import-card')) && shown($('#ai-diagnose-card')), '文件导入或 AI 诊断卡片未渲染');
+    if ($('#page-report #metrics-form') || $('#page-report #xhs-paste-input') || $('#page-report #publish-history-list')) {
+      throw new Error('数据复盘不应再保留手动录入表单、网页粘贴框或已发布内容板块');
+    }
+    if ($('#run-ai-diagnose-btn').disabled !== true) {
+      throw new Error('尚无指标数据时诊断按钮应处于禁用状态');
+    }
+
+    const csvContent = [
+      '最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记,最多导出排序后前1000条笔记',
+      '笔记标题,首次发布时间,体裁,曝光,观看量,封面点击率,点赞,评论,收藏,涨粉,分享,人均观看时长,弹幕',
+      '专升本  |  每日一积03,2026年12月05日18时00分00秒,图文,0,90,0.000,1,1,1,0,0,0,0',
+      '每日一积03,2026年12月04日20时00分33秒,图文,622,161,0.154,5,3,4,1,0,16,0',
+    ].join('\n');
+    const file = new File(['\uFEFF' + csvContent], '笔记列表明细表.csv', { type: 'text/csv' });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    $('#xhs-import-dropzone').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: dt }));
+    await waitIdle();
+    await waitFor(() => shown($('#xhs-import-preview-body')), '文件拖拽上传后预览弹窗未打开：' + ($('#xhs-import-error')?.textContent || '无错误提示'));
+    if ($('#xhs-import-preview-body .n-base-selection-label')?.textContent?.includes('对齐：')) {
+      throw new Error('对齐下拉框标题前缀仍包含“对齐：”');
+    }
+    if (!$('#xhs-import-preview-body').textContent.includes('按发布标题精确匹配') || !$('#xhs-import-preview-body').textContent.includes('每日一积03')) {
+      throw new Error('预览表未正确识别发布标题别名精确匹配与未匹配项');
+    }
+    $('#confirm-import-apply-btn').click();
+    await waitIdle();
+    await waitFor(() => !shown($('#xhs-import-preview-body')), '确认导入后弹窗未关闭');
+    await waitFor(() => $('#report-rows').textContent.includes('每日一积03') && $('#report-funnel-stats').textContent.includes('622'), '导入后未展示漏斗曝光与对齐记录');
+
+    // 验证外部导入记录也进入了「发布管理 -> 已发布记录」并可只读打开
+    await go('publish');
+    $('[data-publish-tab="history"]').click();
+    await waitFor(() => [...document.querySelectorAll('.publish-history-row')].some(el => el.textContent.includes('外部导入') && el.textContent.includes('每日一积03')), '发布管理已发布记录未出现外部导入条目');
+    const extHistoryRow = [...document.querySelectorAll('.publish-history-row')].find(el => el.textContent.includes('外部导入') && el.textContent.includes('每日一积03'));
+    extHistoryRow.click();
+    await waitFor(() => shown($('#page-studio')) && $('#studio-readonly-banner')?.textContent.includes('外部平台发布记录'), '外部记录未能正确显示外部只读提示');
+
+    // 验证 AI 复盘诊断结果面板与一键加入待写选题（模拟响应，不触发真实费用）
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (url, opts) => {
+      if (String(url).includes('/api/connection/status')) {
+        return new Response(JSON.stringify({
+          configured: true,
+          provider: 'deepseek',
+          providerId: 'deepseek',
+          providerName: 'DeepSeek',
+          model: 'deepseek-chat',
+          usageSummary: {
+            todaySpentCny: 0,
+            todayAttempts: 0,
+            totalSpentCny: 0,
+            totalAttempts: 0,
+            unlimited: false,
+            dailyLimitCny: 5,
+          },
+          availability: {
+            code: 'ready',
+            canGenerateDraft: true,
+            remoteChecked: false,
+            checkedAt: new Date().toISOString(),
+            summary: '模拟已连接',
+            message: '模拟就绪',
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (String(url).includes('/api/report/ai-diagnose')) {
+        return new Response(JSON.stringify({
+          status: 'diagnosed',
+          measuredCount: 3,
+          sampleCaveat: '当前仅有 3 篇样本，仅供参考，不能推断因果。',
+          headlineDiagnosis: '封面点击率约 15.4%，建议测试结尾涨粉引导。',
+          funnelFindings: [
+            { stage: '封面点击率', level: 'strength', message: '达到 15.4%，标题清晰。' },
+            { stage: '涨粉效率', level: 'bottleneck', message: '总涨粉 1 人，建议尾图加入合集关注引导。' },
+          ],
+          nextTopics: [
+            {
+              title: '每日一积04｜易错定积分对比卡',
+              angle: '延续编号风格并测试结尾引导',
+              reason: '基于 15.4% 点击率样本做对照实验',
+              estimatedMinutes: 35,
+              sourceIds: [],
+              needsMaterials: true,
+            },
+          ],
+          trendHookNotes: '可参考“避坑对比”结构。',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return origFetch(url, opts);
+    };
+    try {
+      if ($('#studio-refresh-ai-status')) {
+        $('#studio-refresh-ai-status').click();
+        await waitIdle();
+      }
+      await go('report');
+      if ($('#run-ai-diagnose-btn').disabled) {
+        if ($('#report-refresh-ai-status')) {
+          $('#report-refresh-ai-status').click();
+        } else {
+          $('#open-settings-modal').click();
+          await waitFor(() => shown($('#settings-modal')), '设置弹窗未打开');
+          $('#settings-tab-ai').click();
+          $('#close-settings-modal').click();
+        }
+        await waitFor(() => !$('#run-ai-diagnose-btn').disabled, '模拟 AI 连接就绪后诊断按钮未启用');
+      }
+      set('#xhs-trend-hint', '热点对比句式：3 步看懂高数陷阱');
+      await waitFor(() => !$('#run-ai-diagnose-btn').disabled, '诊断按钮未处于可点击状态');
+      $('#run-ai-diagnose-btn').click();
+      await waitIdle();
+      await waitFor(() => shown($('#ai-diagnose-result')) && shown($('#adopt-diag-topic-0')), 'AI 漏斗诊断结果或推荐选题卡片未渲染');
+      $('#adopt-diag-topic-0').click();
+      await waitIdle();
+      await waitFor(() => $('#adopt-diag-topic-0').textContent.includes('已加入待写选题'), '点击加入待写选题后按钮状态未更新');
+      await go('planning');
+      await waitFor(() => document.body.textContent.includes('每日一积04｜易错定积分对比卡'), '推荐选题未进入待写选题列表');
+    } finally {
+      window.fetch = origFetch;
+    }
   });
 
   await step('侧边栏折叠与设置弹窗检查', async () => {

@@ -706,3 +706,121 @@ test('HTTP：多渠道接口（保存/同步模型/切换当前模型/清除或�
   assert.equal(cleared.status, 200);
   assert.equal(cleared.json.configured, false);
 });
+
+test('HTTP：小红书数据预览导入、确认落盘与 AI 复盘诊断接口全流程', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-report-import-http-'));
+  const dataFile = join(dir, 'workspace.json');
+  const aiDir = join(dir, 'ai');
+  let chatCalls = 0;
+  const mockAi = createAiClient({
+    directory: aiDir,
+    protect: v => `DPAPI:${v}`,
+    unprotect: v => v.replace(/^DPAPI:/, ''),
+    fetchImpl: async url => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/user/balance')) {
+        return { ok: true, status: 200, json: async () => ({ is_available: true, balance_infos: [{ currency: 'CNY', granted_balance: '5.00', topped_up_balance: '0.00' }] }) };
+      }
+      if (parsed.pathname.endsWith('/models')) {
+        return { ok: true, status: 200, json: async () => ({ data: [{ id: 'deepseek-chat' }, { id: 'deepseek-flash' }] }) };
+      }
+      if (parsed.pathname.endsWith('/chat/completions')) {
+        chatCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: `diag-${chatCalls}`,
+            choices: [{
+              finish_reason: 'stop',
+              message: {
+                role: 'assistant',
+                content: JSON.stringify({
+                  status: 'diagnosed',
+                  sampleCaveat: '当前样本共 2 篇，不构成因果推论，也不保证后续流量。',
+                  headlineDiagnosis: '封面点击率良好，但尾图涨粉引导不足。',
+                  funnelFindings: [
+                    { stage: '封面点击率', level: 'strength', message: '均高于 15%，标题辨识度不错。' },
+                    { stage: '涨粉效率', level: 'bottleneck', message: '仅 1 个新增关注，建议明确系列预告。' },
+                  ],
+                  nextTopics: [
+                    {
+                      title: '专升本积分04｜凑微分易错对比卡',
+                      angle: '对比错解与正解并测试关注引导尾图',
+                      reason: '基于已有高点击标题模式做 A/B 试验',
+                      estimatedMinutes: 35,
+                      sourceIds: ['src-nonexistent'],
+                    },
+                  ],
+                  trendHookNotes: '仅保留清晰序号+避坑对比结构。',
+                }),
+              },
+            }],
+            usage: { prompt_tokens: 120, completion_tokens: 90, total_tokens: 210 },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  await mockAi.installKey({ provider: 'deepseek', apiKey: 'sk-report-diag-test-0001' });
+
+  const server = createApp({ dataFile, aiClient: mockAi });
+  t.after(async () => { await closeServer(server); await rm(dir, { recursive: true, force: true }); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  // 1) 无数据时先拒绝 AI 诊断且不耗费任何模型调用
+  const blockedDiag = await write(server, 'POST', '/api/report/ai-diagnose', { trendHint: '测试参考' });
+  assert.equal(blockedDiag.status, 400);
+  assert.equal(chatCalls, 0);
+
+  // 2) 创建一条已发布工作台条目，用于验证“命中已有 + 新增外部记录”双通道预览与落盘
+  const planned = await write(server, 'POST', '/api/plan', {
+    items: [{ title: '专升本积分02', angle: '定积分基础', reason: '高频考点', estimatedMinutes: 30, sourceIds: [] }],
+  });
+  const pubId = planned.json.items[0].id;
+  await write(server, 'PATCH', `/api/items/${pubId}`, { title: '专升本积分02', body: '这是一段包含完整解题步骤、易错点提示与适用范围核查的积分教学正文内容。'.repeat(2) });
+  await write(server, 'POST', `/api/items/${pubId}/review`, {});
+  await write(server, 'POST', `/api/items/${pubId}/approve`, {});
+  await write(server, 'POST', `/api/items/${pubId}/publish`, { url: 'https://www.xiaohongshu.com/explore/demo-02' });
+
+  const pasted = [
+    '笔记基础信息\t曝光\t观看\t封面点击率\t点赞\t评论\t收藏\t涨粉\t分享\t人均观看时长\t弹幕',
+    '专升本积分02\n发布于2026-12-04 18:00\t1308\t318\t19.90%\t10\t6\t4\t0\t0\t11s\t0',
+    '每日一积03\n发布于2026-12-04 20:00\t622\t161\t15.40%\t5\t3\t4\t1\t0\t16s\t0',
+  ].join('\n');
+
+  const preview = await write(server, 'POST', '/api/report/import-preview', { rawText: pasted });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.json.matchedCount, 1);
+  assert.equal(preview.json.unmatchedCount, 1);
+  assert.equal(preview.json.rows[0].matchedItemId, pubId);
+  assert.equal(preview.json.rows[1].matchType, 'unmatched');
+
+  // 3) 预览只读，不应改动工作台数据
+  const repBefore = await fetch(`http://127.0.0.1:${server.address().port}/api/report`).then(r => r.json());
+  assert.equal(repBefore.measuredCount, 0);
+
+  // 4) 提交批量导入确认
+  const applied = await write(server, 'POST', '/api/report/import-apply', {
+    sourceKind: preview.json.sourceKind,
+    updates: [{ itemId: pubId, ...preview.json.rows[0] }],
+    createExternal: [preview.json.rows[1]],
+  });
+  assert.equal(applied.status, 200);
+  assert.equal(applied.json.items.length, 2);
+
+  const repAfter = await fetch(`http://127.0.0.1:${server.address().port}/api/report`).then(r => r.json());
+  assert.equal(repAfter.measuredCount, 2);
+  assert.equal(repAfter.funnelTotals.impressions, 1930);
+  assert.equal(repAfter.funnelTotals.newFollowers, 1);
+
+  // 5) 执行 AI 复盘诊断（验证参数校验 & 幻觉 sourceId 净化）
+  const badDiag = await write(server, 'POST', '/api/report/ai-diagnose', { badKey: 1 });
+  assert.equal(badDiag.status, 400);
+  const diag = await write(server, 'POST', '/api/report/ai-diagnose', { trendHint: '对比句式' });
+  assert.equal(diag.status, 200, JSON.stringify(diag.json));
+  assert.equal(chatCalls, 1);
+  assert.deepEqual(diag.json.nextTopics[0].sourceIds, []);
+  assert.equal(diag.json.nextTopics[0].needsMaterials, true);
+});

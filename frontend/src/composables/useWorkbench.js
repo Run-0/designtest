@@ -37,6 +37,16 @@ export function sortNewest(items, key = 'createdAt') {
   return [...items].sort((a, b) => (Date.parse(b[key]) || 0) - (Date.parse(a[key]) || 0));
 }
 
+export function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunk = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 export function useWorkbench() {
   const state = ref(null);
   const report = ref(null);
@@ -226,8 +236,13 @@ export function useWorkbench() {
     const controller = new AbortController();
     const method = options.method || 'GET';
     const requestBody = options.body === undefined && ['POST', 'PATCH', 'DELETE'].includes(method) ? {} : options.body;
-    const isAiDraft = method === 'POST' && /^\/api\/items\/[^/]+\/ai-draft$/.test(path);
-    const timeout = window.setTimeout(() => controller.abort(), isAiDraft ? 150000 : 20000);
+    const isLongAiCall = method === 'POST' && (
+      /^\/api\/items\/[^/]+\/(?:ai-draft|review)$/.test(path)
+      || path === '/api/plan/ai-suggest'
+      || path === '/api/plan/evaluate-idea'
+      || path === '/api/report/ai-diagnose'
+    );
+    const timeout = window.setTimeout(() => controller.abort(), isLongAiCall ? 150000 : 20000);
     const perform = () => {
       const headers = {
         Accept: 'application/json',
@@ -482,7 +497,10 @@ export function useWorkbench() {
       syncEditorFromCurrent();
       if (!busy.value && !connectionView.value?.fresh) void loadConnectionStatus();
     }
-    if (targetPage === 'report' && state.value && !report.value && !reportLoading.value) loadReport();
+    if (targetPage === 'report' && state.value) {
+      if (!report.value && !reportLoading.value) loadReport();
+      if (!busy.value && !connectionView.value?.fresh) void loadConnectionStatus();
+    }
     return true;
   }
 

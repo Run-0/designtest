@@ -734,3 +734,146 @@ test('SQLite 扩展上限参数：允许传入更高上限放行 100 资料与 5
   const expanded = mutate(state, 'POST', '/api/sources', { title: '第 106 份', content: 'SQLite 上限放行' }, { maxSources: 2000, maxItems: 10000, maxEvents: 5000 });
   assert.equal(expanded.sources.length, 106);
 });
+
+test('全漏斗指标与历史去重：手动更新保留历史天数，同一北京时间自然日不重复累加', () => {
+  let state = published();
+  const id = state.items[0].id;
+  // 构造一条旧的“昨天”快照（含历史兼容无 history 字段的情形）
+  state.items[0].metrics = {
+    views: 80,
+    likes: 2,
+    comments: 1,
+    saves: 1,
+    recordedAt: new Date(Date.now() - 48 * 3600_000).toISOString(),
+  };
+
+  state = mutate(state, 'POST', itemPath(id, 'metrics'), {
+    views: 161,
+    likes: 5,
+    comments: 3,
+    saves: 4,
+    impressions: 622,
+    coverCtr: 0.154,
+    shares: 0,
+    newFollowers: 1,
+    avgWatchSeconds: 16,
+    danmaku: 0,
+  });
+  assert.equal(state.items[0].metrics.history.length, 2, '应保留前日兼容快照并写入今日快照');
+
+  // 同一自然日再次更新：覆盖今日条目而非追加第三条
+  state = mutate(state, 'POST', itemPath(id, 'metrics'), {
+    views: 190,
+    likes: 6,
+    comments: 3,
+    saves: 5,
+    impressions: 700,
+    coverCtr: 0.16,
+  });
+  assert.equal(state.items[0].metrics.history.length, 2, '同一北京时间日重复更新应覆盖当天快照');
+  const rep = report(state);
+  assert.deepEqual(rep.totals, { views: 190, likes: 6, comments: 3, saves: 5 });
+  assert.equal(rep.funnelTotals.impressions, 700);
+  assert.equal(rep.funnelTotals.impressionsCount, 1);
+  assert.equal(rep.funnelTotals.avgCoverCtr, 0.16);
+  assert.equal(rep.funnelTotals.newFollowers, 1);
+  assert.equal(rep.funnelTotals.avgWatchSeconds, 16);
+  assert.equal(rep.rows[0].snapshotCount, 2);
+});
+
+test('批量导入 /api/report/import-apply：更新已发布笔记并新增 externalRecord 历史记录，同时守卫状态机', () => {
+  let state = published();
+  const pubId = state.items[0].id;
+  state = mutate(state, 'POST', '/api/plan', { count: 1 });
+  const ideaId = state.items[1].id;
+
+  // 拒绝将未在本工作台发布登记的 idea 直接作为 updates 目标
+  assert.throws(
+    () => mutate(state, 'POST', '/api/report/import-apply', {
+      sourceKind: 'xiaohongshu_export',
+      updates: [{ itemId: ideaId, views: 50, likes: 1, comments: 0, saves: 0 }],
+    }),
+    /尚未在本工作台登记发布/,
+  );
+
+  const next = mutate(state, 'POST', '/api/report/import-apply', {
+    sourceKind: 'xiaohongshu_export',
+    updates: [{
+      itemId: pubId,
+      views: 318,
+      likes: 10,
+      comments: 6,
+      saves: 4,
+      impressions: 1308,
+      coverCtr: 0.199,
+      avgWatchSeconds: 11,
+      noteFormat: '图文',
+    }],
+    createExternal: [{
+      title: '每日一积01',
+      publishedAt: '2026-12-01T07:27:11.000Z',
+      noteFormat: '图文',
+      views: 46,
+      likes: 1,
+      comments: 0,
+      saves: 0,
+      impressions: 246,
+      coverCtr: 0.167,
+      avgWatchSeconds: 21,
+    }],
+  });
+
+  assert.equal(next.items.length, 3);
+  const ext = next.items[2];
+  assert.equal(ext.externalRecord, true);
+  assert.equal(ext.status, 'published');
+  assert.equal(ext.review, null);
+  assert.equal(ext.publishedUrl, null);
+  assert.equal(ext.noteFormat, '图文');
+
+  const rep = report(next);
+  assert.equal(rep.publishedCount, 2);
+  assert.equal(rep.measuredCount, 2);
+  assert.deepEqual(rep.totals, { views: 364, likes: 11, comments: 6, saves: 4 });
+  assert.equal(rep.funnelTotals.impressions, 1554);
+  assert.equal(rep.funnelTotals.impressionsCount, 2);
+  assert.ok(Math.abs(rep.funnelTotals.avgCoverCtr - 0.183) < 1e-6);
+});
+
+test('发布标题别名（publishedTitle）：发布时登记、独立改别名不破坏版本审核、导入对齐自动记住', () => {
+  let state = planned(1);
+  const itemId = state.items[0].id;
+  state = mutate(state, 'PATCH', `/api/items/${itemId}`, { title: 'AI起草标题｜分部积分精讲', body: '这是一段足够完整用于检查通过的分部积分公式讲解与实战步骤示例正文。'.repeat(2) });
+  state = mutate(state, 'POST', `/api/items/${itemId}/review`, {});
+  state = mutate(state, 'POST', `/api/items/${itemId}/approve`, {});
+  state = mutate(state, 'POST', `/api/items/${itemId}/publish`, {
+    url: 'https://www.xiaohongshu.com/explore/alias-test',
+    publishedTitle: '每日一积05（改标题后发布）',
+  });
+  assert.equal(state.items[0].title, 'AI起草标题｜分部积分精讲');
+  assert.equal(state.items[0].publishedTitle, '每日一积05（改标题后发布）');
+  const revBefore = state.items[0].revision;
+
+  // 修改别名不改动草稿 revision，且清空回与原草稿一致时置 null
+  state = mutate(state, 'PATCH', `/api/items/${itemId}/published-title`, { publishedTitle: '手工修正后标题' });
+  assert.equal(state.items[0].publishedTitle, '手工修正后标题');
+  assert.equal(state.items[0].revision, revBefore);
+
+  // 通过导入对齐 bindPublishedTitle=true 自动记住平台别名
+  state = mutate(state, 'POST', '/api/report/import-apply', {
+    sourceKind: 'xiaohongshu_export',
+    updates: [{
+      itemId,
+      title: '专升本 | 每日一积05',
+      bindPublishedTitle: true,
+      views: 220,
+      likes: 8,
+      comments: 2,
+      saves: 3,
+      impressions: 900,
+      coverCtr: 0.18,
+    }],
+  });
+  assert.equal(state.items[0].publishedTitle, '专升本 | 每日一积05');
+  assert.equal(report(state).rows[0].publishedTitle, '专升本 | 每日一积05');
+});

@@ -276,3 +276,72 @@ test('HTTP + SQLite 全闭环：状态流转、409 乐观锁、备份导出、�
   assert.equal(JSON.parse(exported.text).items[0].publishedUrl, 'https://example.com/sqlite-ok');
   assert.equal(STORAGE_LIMITS.sqlite.maxItems, 10000);
 });
+
+test('SqliteStore：无损持久化 externalRecord、noteFormat 与全漏斗指标，并幂等补齐旧 v2 库新增列', async t => {
+  const dir = await makeTempDir(t, 'solo-sqlite-ext-');
+  const dbFile = join(dir, 'workbench.db');
+
+  // 1) 初始化并写入外部记录与漏斗指标
+  const store1 = createSqliteStore({ dbFile });
+  let state = store1.load();
+  state = mutate(state, 'POST', '/api/report/import-apply', {
+    sourceKind: 'xiaohongshu_export',
+    createExternal: [{
+      title: '每日一积03',
+      publishedAt: '2026-12-04T12:00:33.000Z',
+      noteFormat: '图文',
+      views: 161,
+      likes: 5,
+      comments: 3,
+      saves: 4,
+      impressions: 622,
+      coverCtr: 0.154,
+      shares: 0,
+      newFollowers: 1,
+      avgWatchSeconds: 16,
+      danmaku: 0,
+    }],
+  }, store1.limits);
+  store1.save(state);
+  store1.close();
+
+  // 2) 重新打开检查字段与 history 完整还原
+  const store2 = createSqliteStore({ dbFile });
+  const loaded = store2.load();
+  assert.equal(loaded.items.length, 1);
+  assert.equal(loaded.items[0].externalRecord, true);
+  assert.equal(loaded.items[0].noteFormat, '图文');
+  assert.equal(loaded.items[0].metrics.impressions, 622);
+  assert.equal(loaded.items[0].metrics.coverCtr, 0.154);
+  assert.equal(loaded.items[0].metrics.history.length, 1);
+  store2.close();
+
+  // 3) 模拟只有旧 v2 表（不含 external_record / note_format / published_title 列）的场景，验证无损 ALTER TABLE
+  const legacyDir = await makeTempDir(t, 'solo-sqlite-legacy-v2-');
+  const legacyDbFile = join(legacyDir, 'workbench.db');
+  const sInit = createSqliteStore({ dbFile: legacyDbFile });
+  sInit.save(mutate(sInit.load(), 'POST', '/api/plan', { count: 1 }));
+  sInit.close();
+
+  const rawDb = new DatabaseSync(legacyDbFile);
+  rawDb.exec('ALTER TABLE items DROP COLUMN external_record; ALTER TABLE items DROP COLUMN note_format; ALTER TABLE items DROP COLUMN published_title;');
+  rawDb.close();
+
+  const sUpgrade = createSqliteStore({ dbFile: legacyDbFile });
+  let upgradedState = sUpgrade.load();
+  assert.equal(upgradedState.items.length, 1);
+  assert.equal(upgradedState.items[0].externalRecord, undefined);
+  assert.equal(upgradedState.items[0].publishedTitle, undefined);
+  // 通过 publish 存入 publishedTitle 并验证持久化读回
+  const itemId = upgradedState.items[0].id;
+  upgradedState = mutate(upgradedState, 'PATCH', `/api/items/${itemId}`, { title: '原草稿题', body: VALID_BODY });
+  upgradedState = mutate(upgradedState, 'POST', `/api/items/${itemId}/review`, {});
+  upgradedState = mutate(upgradedState, 'POST', `/api/items/${itemId}/approve`, {});
+  upgradedState = mutate(upgradedState, 'POST', `/api/items/${itemId}/publish`, { url: 'https://example.com/alias', publishedTitle: '小红书改后标题' });
+  sUpgrade.save(upgradedState);
+  sUpgrade.close();
+
+  const sReload = createSqliteStore({ dbFile: legacyDbFile });
+  assert.equal(sReload.load().items[0].publishedTitle, '小红书改后标题');
+  sReload.close();
+});

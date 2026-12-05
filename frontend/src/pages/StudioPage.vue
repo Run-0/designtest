@@ -48,7 +48,7 @@
 
       <div v-show="Boolean(item)" id="editor-content" style="display:flex;flex-direction:column;gap:16px;">
         <div v-if="isPublished" id="studio-readonly-banner" class="ios-inset-panel" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-          <span>正在查看已发布内容（只读历史记录）</span>
+          <span>{{ item?.externalRecord ? '外部平台发布记录（由小红书数据表导入，仅作复盘归档）' : '正在查看已发布内容（只读历史记录）' }}</span>
           <n-button size="small" secondary @click="wb.navigate('report')">返回数据复盘</n-button>
         </div>
 
@@ -89,7 +89,7 @@
               required
               rows="16"
               maxlength="20000"
-              placeholder="在此编写正文，或点击下方「AI 资料起草」基于知识库生成初稿..."
+              :placeholder="item?.externalRecord ? '该记录从小红书数据表直接导入，未在本工作台起草正文。' : '在此编写正文，或点击下方「AI 资料起草」基于知识库生成初稿...'"
               :readonly="isPublished"
               :disabled="wb.busy.value"
             ></textarea>
@@ -178,7 +178,7 @@
         <!-- 页签 2：确认并送入待发布 -->
         <div v-show="wb.studioTab.value === 'check'" id="studio-tab-check" style="display:flex;flex-direction:column;gap:16px;">
           <p class="muted-label" style="font-size:13.5px;color:#48484a;">
-            写完正文后，点击「运行发布前检查」统一检查格式缺失与引用原句（可按需勾选 AI 对照核查），确认无误即可送去「待发布登记」。
+            写完正文后，点击「运行发布前检查」统一检查格式缺失与引用原句（可按需勾选 AI 对照核查），确认无误即可送去「发布管理」。
           </p>
 
           <div style="display:flex;flex-direction:column;gap:10px;">
@@ -245,7 +245,7 @@
                 确认进入待发布
               </n-button>
               <n-button v-if="item?.status === 'approved'" id="go-publish-btn" secondary size="small" data-go="publish" @click="wb.navigate('publish')">
-                前往待发布登记
+                前往发布管理
               </n-button>
             </div>
             <p v-if="approveError" id="approve-error" class="form-error" role="alert">{{ approveError }}</p>
@@ -314,7 +314,7 @@ const approveHint = computed(() => {
   if (props.wb.editorDirty.value) return '正文有修改，请先回「编辑正文」保存再检查。';
   if (!reviewed.value) return '请先运行发布前检查。';
   if (blocked.value) return '存在待修复项，请修改正文后重新检查。';
-  if (item.value?.status === 'approved') return '已确认，可前往待发布登记。';
+  if (item.value?.status === 'approved') return '已确认，可前往发布管理。';
   return '勾选核实声明后即可确认进入待发布。';
 });
 

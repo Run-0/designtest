@@ -92,7 +92,7 @@ export const PAGE_NAMES = {
   idea: '评估新想法',
   studio: '创作空间',
   sources: '知识库',
-  publish: '待发布登记',
+  publish: '发布管理',
   report: '数据复盘',
 };
 

@@ -153,7 +153,10 @@ test('v1 -> v2 无损升级、WAL 备份与 ADMIN_EMAIL 防抢注锁保护旧数
   const raw = new DatabaseSync(dbFile);
   raw.exec('PRAGMA foreign_keys = ON;');
   raw.prepare(`
-    INSERT INTO items VALUES (2, 'item-u2', 'U2 标题', '角', '理', 30, 'idea', '', 0, NULL, NULL, NULL, NULL, NULL, 0, ?, ?)
+    INSERT INTO items (
+      user_id, id, title, angle, reason, estimated_minutes, status, body, revision,
+      review_json, ai_json, published_url, published_at, metrics_json, archived, created_at, updated_at
+    ) VALUES (2, 'item-u2', 'U2 标题', '角', '理', 30, 'idea', '', 0, NULL, NULL, NULL, NULL, NULL, 0, ?, ?)
   `).run(nowIso, nowIso);
   assert.throws(() => {
     raw.prepare("INSERT INTO item_sources (user_id, item_id, source_id, position) VALUES (2, 'item-u2', 'src-legacy-1', 0)").run();

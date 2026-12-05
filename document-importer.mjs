@@ -10,7 +10,7 @@ const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
 const LOCAL_SIG = 0x04034b50;
 
-function decodeXmlEntities(value) {
+export function decodeXmlEntities(value) {
   return value.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (_, entity) => {
     if (entity === 'amp') return '&';
     if (entity === 'lt') return '<';
@@ -33,12 +33,12 @@ function findEocdOffset(buffer) {
   return -1;
 }
 
-function readZipEntry(buffer, targetName) {
+export function readZipEntries(buffer, matchEntry, { formatLabel = '.docx', maxEntryXmlBytes = MAX_XML_BYTES } = {}) {
   if (buffer.length < 22 || buffer.readUInt16LE(0) !== 0x4b50) {
-    throw new InputError('不是有效的 .docx 文件（文件头损坏）。');
+    throw new InputError(`不是有效的 ${formatLabel} 文件（文件头损坏）。`);
   }
   const eocdOffset = findEocdOffset(buffer);
-  if (eocdOffset < 0) throw new InputError('不是有效的 .docx 文件（缺少压缩目录）。');
+  if (eocdOffset < 0) throw new InputError(`不是有效的 ${formatLabel} 文件（缺少压缩目录）。`);
 
   const diskNo = buffer.readUInt16LE(eocdOffset + 4);
   const cdDisk = buffer.readUInt16LE(eocdOffset + 6);
@@ -47,19 +47,19 @@ function readZipEntry(buffer, targetName) {
   const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
 
   if (diskNo !== 0 || cdDisk !== 0) {
-    throw new InputError('不支持分卷压缩的 .docx 文件。');
+    throw new InputError(`不支持分卷压缩的 ${formatLabel} 文件。`);
   }
   if (cdEntries > 4096 || cdOffset + cdSize > eocdOffset) {
-    throw new InputError('该 .docx 文件目录结构异常，已拒绝解析。');
+    throw new InputError(`该 ${formatLabel} 文件目录结构异常，已拒绝解析。`);
   }
 
   let cursor = cdOffset;
-  let found = null;
   let hasEncryptedPackage = false;
+  const matched = [];
 
   for (let i = 0; i < cdEntries; i += 1) {
     if (cursor + 46 > eocdOffset || buffer.readUInt32LE(cursor) !== CD_SIG) {
-      throw new InputError('该 .docx 压缩目录损坏，无法安全读取。');
+      throw new InputError(`该 ${formatLabel} 压缩目录损坏，无法安全读取。`);
     }
     const flags = buffer.readUInt16LE(cursor + 8);
     const method = buffer.readUInt16LE(cursor + 10);
@@ -70,57 +70,81 @@ function readZipEntry(buffer, targetName) {
     const commentLen = buffer.readUInt16LE(cursor + 32);
     const localOffset = buffer.readUInt32LE(cursor + 42);
     const entryEnd = cursor + 46 + nameLen + extraLen + commentLen;
-    if (entryEnd > eocdOffset) throw new InputError('该 .docx 文件目录越界，已拒绝读取。');
+    if (entryEnd > eocdOffset) throw new InputError(`该 ${formatLabel} 文件目录越界，已拒绝读取。`);
 
     const name = buffer.toString('utf8', cursor + 46, cursor + 46 + nameLen);
     if (name.toLowerCase() === 'encryptedpackage') hasEncryptedPackage = true;
-    if (name === targetName || (!found && name.toLowerCase() === targetName)) {
-      found = { flags, method, compressedSize, uncompressedSize, localOffset };
+    if (matchEntry(name)) {
+      matched.push({ name, flags, method, compressedSize, uncompressedSize, localOffset });
     }
     cursor = entryEnd;
   }
 
-  if (!found) {
-    throw new InputError(hasEncryptedPackage
-      ? '该 .docx 文件已加密保护，请先在 Word 中取消密码保护后再导入。'
-      : '无法在 .docx 中找到正文内容（word/document.xml）。');
-  }
-  if ((found.flags & 0x0001) !== 0) {
-    throw new InputError('该 .docx 文件已加密，请先取消密码保护后再导入。');
-  }
-  if (found.uncompressedSize > MAX_XML_BYTES || found.compressedSize > MAX_IMPORT_BYTES) {
-    throw new InputError('该 .docx 正文体积过大（超出 4 MB 解压上限），请拆分文档后再导入。', 413);
-  }
-  if (found.localOffset + 30 > buffer.length || buffer.readUInt32LE(found.localOffset) !== LOCAL_SIG) {
-    throw new InputError('该 .docx 数据块损坏，无法读取正文。');
-  }
-
-  const localNameLen = buffer.readUInt16LE(found.localOffset + 26);
-  const localExtraLen = buffer.readUInt16LE(found.localOffset + 28);
-  const dataStart = found.localOffset + 30 + localNameLen + localExtraLen;
-  const dataEnd = dataStart + found.compressedSize;
-  if (dataEnd > buffer.length) {
-    throw new InputError('该 .docx 数据长度异常，已停止解析。');
-  }
-
-  const compressed = buffer.subarray(dataStart, dataEnd);
-  if (found.method === 0) {
-    if (compressed.length > MAX_XML_BYTES) {
-      throw new InputError('该 .docx 正文体积过大，已拒绝读取。', 413);
+  const contents = new Map();
+  let totalUncompressed = 0;
+  for (const found of matched) {
+    if ((found.flags & 0x0001) !== 0) {
+      throw new InputError(`该 ${formatLabel} 文件已加密，请先取消密码保护后再导入。`);
     }
-    return compressed.toString('utf8');
-  }
-  if (found.method === 8) {
-    try {
-      return inflateRawSync(compressed, { maxOutputLength: MAX_XML_BYTES }).toString('utf8');
-    } catch (error) {
-      if (error?.code === 'ERR_BUFFER_TOO_LARGE' || /output/i.test(error?.message || '')) {
-        throw new InputError('该 .docx 解压后体积超过安全上限，已停止解析。', 413);
+    if (found.uncompressedSize > maxEntryXmlBytes || found.compressedSize > MAX_IMPORT_BYTES) {
+      throw new InputError(`该 ${formatLabel} 正文体积过大（超出 4 MB 解压上限），请拆分文档后再导入。`, 413);
+    }
+    if (found.localOffset + 30 > buffer.length || buffer.readUInt32LE(found.localOffset) !== LOCAL_SIG) {
+      throw new InputError(`该 ${formatLabel} 数据块损坏，无法读取正文。`);
+    }
+
+    const localNameLen = buffer.readUInt16LE(found.localOffset + 26);
+    const localExtraLen = buffer.readUInt16LE(found.localOffset + 28);
+    const dataStart = found.localOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + found.compressedSize;
+    if (dataEnd > buffer.length) {
+      throw new InputError(`该 ${formatLabel} 数据长度异常，已停止解析。`);
+    }
+
+    const compressed = buffer.subarray(dataStart, dataEnd);
+    let text;
+    if (found.method === 0) {
+      if (compressed.length > maxEntryXmlBytes) {
+        throw new InputError(`该 ${formatLabel} 正文体积过大，已拒绝读取。`, 413);
       }
-      throw new InputError('该 .docx 文件解压失败，可能已损坏。');
+      text = compressed.toString('utf8');
+    } else if (found.method === 8) {
+      try {
+        text = inflateRawSync(compressed, { maxOutputLength: maxEntryXmlBytes }).toString('utf8');
+      } catch (error) {
+        if (error?.code === 'ERR_BUFFER_TOO_LARGE' || /output/i.test(error?.message || '')) {
+          throw new InputError(`该 ${formatLabel} 解压后体积超过安全上限，已停止解析。`, 413);
+        }
+        throw new InputError(`该 ${formatLabel} 文件解压失败，可能已损坏。`);
+      }
+    } else {
+      throw new InputError(`暂不支持该 ${formatLabel} 使用的压缩方式（method ${found.method}）。`);
     }
+
+    totalUncompressed += Buffer.byteLength(text, 'utf8');
+    if (totalUncompressed > maxEntryXmlBytes * 2) {
+      throw new InputError(`该 ${formatLabel} 解析内容累计体积超出安全上限。`, 413);
+    }
+    contents.set(found.name, text);
   }
-  throw new InputError(`暂不支持该 .docx 使用的压缩方式（method ${found.method}）。`);
+
+  return { contents, hasEncryptedPackage };
+}
+
+function readZipEntry(buffer, targetName) {
+  const { contents, hasEncryptedPackage } = readZipEntries(
+    buffer,
+    name => name === targetName || name.toLowerCase() === targetName,
+    { formatLabel: '.docx' },
+  );
+  const direct = contents.get(targetName);
+  if (direct !== undefined) return direct;
+  for (const [k, v] of contents) {
+    if (k.toLowerCase() === targetName) return v;
+  }
+  throw new InputError(hasEncryptedPackage
+    ? '该 .docx 文件已加密保护，请先在 Word 中取消密码保护后再导入。'
+    : '无法在 .docx 中找到正文内容（word/document.xml）。');
 }
 
 export function extractTextFromDocxXml(xml) {
