@@ -355,20 +355,24 @@ const PAGE_SCRIPT = String.raw`async () => {
     $('#exit-approved-studio-btn').click();
     await waitFor(() => shown($('#editor-empty')) && shown($('#empty-go-publish-btn')), '点保留待发布并腾空后应清出创作空间且保持待发布队列');
     $('#empty-go-publish-btn').click();
-    await waitFor(() => document.querySelector('.publish-url-input') !== null, '跳转发布管理登记表单失败');
-    set('.publish-url-input', 'https://example.com/browser-regression-not-a-real-post');
+    await waitFor(() => document.querySelector('.publish-title-input') !== null, '跳转发布管理标记表单失败');
+    if ($('.publish-url-input')) {
+      throw new Error('待发布队列不应再显示繁琐的发布链接输入框');
+    }
     set('.publish-title-input', '专升本｜每日一积03');
     $('.publish-register-bar button[type="submit"]').click();
     await waitIdle();
     await go('studio');
     await waitFor(() => shown($('#editor-empty')) && !shown($('#editor-content')), '已发布内容仍停留在创作空间中');
 
-    // 验证已发布记录已独立迁入「发布管理 -> 已发布记录」页签，且展示修改后的平台标题与原草稿
+    // 验证已发布记录已独立迁入「发布管理 -> 已发布记录」页签，且展示修改后的平台标题与“已手工标记发布”说明
     await go('publish');
     $('[data-publish-tab="history"]').click();
     await waitFor(() => document.querySelectorAll('.publish-history-row').length > 0, '发布管理-已发布记录未显示刚发布的内容');
-    if (!$('#publish-history-list').textContent.includes('专升本｜每日一积03') || !$('#publish-history-list').textContent.includes('创作原稿标题')) {
-      throw new Error('已发布记录未正确展示实际平台标题别名与原草稿标题');
+    if (!$('#publish-history-list').textContent.includes('专升本｜每日一积03')
+      || !$('#publish-history-list').textContent.includes('创作原稿标题')
+      || !$('#publish-history-list').textContent.includes('已手工标记发布')) {
+      throw new Error('已发布记录未正确展示实际平台标题别名或标记状态');
     }
     document.querySelector('.publish-history-row').click();
     await waitFor(() => shown($('#page-studio')) && shown($('#studio-readonly-banner')), '从已发布列表点击未能以只读模式打开');

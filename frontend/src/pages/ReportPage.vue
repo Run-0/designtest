@@ -286,7 +286,7 @@
                 <th scope="col" style="width:54px;">行/选</th>
                 <th scope="col">小红书标题与发布时间</th>
                 <th scope="col">曝光 / 观看 / 互动</th>
-                <th scope="col" style="min-width:270px;">对齐工作台已发布笔记（改标题可手选）</th>
+                <th scope="col" style="min-width:270px;">关联工作台笔记（含已发布 / 待发布）</th>
               </tr>
             </thead>
             <tbody>
@@ -335,11 +335,11 @@
                       </n-tag>
                       <span v-if="willRememberAlias(row)">保存时记住此小红书标题别名</span>
                     </template>
-                    <template v-else-if="row.matchedItemId && row.matchedItemStatus !== 'published'">
-                      <span>命中工作台草稿「{{ row.matchedItemTitle }}」（尚未登记发布），当前按外部记录处理</span>
+                    <template v-else-if="row.matchedItemId && !['published', 'approved'].includes(row.matchedItemStatus)">
+                      <span>命中未审核确认草稿「{{ row.matchedItemTitle }}」，需先确认入待发布，当前按外部记录处理</span>
                     </template>
                     <template v-else>
-                      <span>未匹配工作台已发布记录，可直接存为外部历史</span>
+                      <span>未匹配工作台已发布或待发布记录，可直接存为外部历史</span>
                     </template>
                   </div>
                 </td>
@@ -415,8 +415,8 @@ const aiDisabledHint = computed(() => {
   return msg || '需先在设置中配置可用 AI 模型才可运行复盘诊断。';
 });
 
-const publishedWorkbenchItems = computed(() => {
-  return (props.wb.state.value?.items || []).filter(item => item.status === 'published' && !item.archived);
+const alignableWorkbenchItems = computed(() => {
+  return (props.wb.state.value?.items || []).filter(item => ['published', 'approved'].includes(item.status) && !item.archived);
 });
 
 function alignmentOptionsForRow(rowIdx) {
@@ -431,12 +431,14 @@ function alignmentOptionsForRow(rowIdx) {
 
   return [
     { label: '➕ 新增为外部复盘记录（仅数据表）', value: '__external__' },
-    ...publishedWorkbenchItems.value.map(item => {
+    ...alignableWorkbenchItems.value.map(item => {
       const hasAlias = Boolean(item.publishedTitle && item.publishedTitle !== item.title);
       const baseLabel = hasAlias
         ? `${item.publishedTitle}（原草稿：${item.title}）`
         : item.title;
-      const cleanLabel = item.externalRecord ? `${baseLabel} [外部导入]` : baseLabel;
+      let cleanLabel = baseLabel;
+      if (item.externalRecord) cleanLabel = `${baseLabel} [外部导入]`;
+      else if (item.status === 'approved') cleanLabel = `${baseLabel} [待发布]`;
       const holderRow = occupiedBy.get(item.id);
       return {
         label: holderRow ? `${cleanLabel}（第 ${holderRow} 行已选）` : cleanLabel,
@@ -479,7 +481,7 @@ function conflictRowPeers(rowIdx) {
 const duplicateTargetWarning = computed(() => {
   for (const [targetId, group] of targetRowGroups.value.entries()) {
     if (group.length > 1) {
-      const target = publishedWorkbenchItems.value.find(i => i.id === targetId);
+      const target = alignableWorkbenchItems.value.find(i => i.id === targetId);
       const rowLabels = group.map(i => `第 ${i + 1} 行`).join('与');
       return `${rowLabels}选择了同一篇笔记「${target?.publishedTitle || target?.title || targetId}」，请修改其中一行。`;
     }
@@ -488,6 +490,10 @@ const duplicateTargetWarning = computed(() => {
 });
 
 function autoMatchLabel(row) {
+  const target = alignableWorkbenchItems.value.find(i => i.id === row.selectedTargetId);
+  if (target?.status === 'approved') {
+    return '待发布 · 导入将自动标为已发布';
+  }
   if (row.selectedTargetId === row.matchedItemId && row.matchedItemStatus === 'published') {
     if (row.matchType === 'exact') {
       return row.matchedVia === 'publishedTitle' ? '按发布标题精确匹配' : '精确匹配';
@@ -499,7 +505,7 @@ function autoMatchLabel(row) {
 
 function willRememberAlias(row) {
   if (row.selectedTargetId === '__external__') return false;
-  const target = publishedWorkbenchItems.value.find(i => i.id === row.selectedTargetId);
+  const target = alignableWorkbenchItems.value.find(i => i.id === row.selectedTargetId);
   if (!target || target.externalRecord) return false;
   return row.title !== target.title && row.title !== target.publishedTitle;
 }
@@ -546,10 +552,10 @@ async function runFilePreviewRequest(file) {
     });
     previewSourceKind.value = res.sourceKind || 'xiaohongshu_export';
     previewRows.value = (res.rows || []).map(row => {
-      const autoPublished = Boolean(row.matchedItemId && row.matchedItemStatus === 'published');
+      const autoMatched = Boolean(row.matchedItemId && ['published', 'approved'].includes(row.matchedItemStatus));
       return {
         ...row,
-        selectedTargetId: autoPublished ? row.matchedItemId : '__external__',
+        selectedTargetId: autoMatched ? row.matchedItemId : '__external__',
         checked: true,
       };
     });
@@ -596,6 +602,7 @@ function confirmApplyImport() {
         updates.push({
           itemId: row.selectedTargetId,
           title: row.title,
+          publishedAt: row.publishedAt,
           bindPublishedTitle: willRememberAlias(row),
           ...metricsFields,
         });

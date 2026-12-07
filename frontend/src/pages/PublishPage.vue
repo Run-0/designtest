@@ -42,20 +42,7 @@
 
           <form class="publish-register-bar publish-register-stack" @submit.prevent="submitPublish(item)">
             <div class="publish-field-row">
-              <div style="flex:1.2;min-width:180px;">
-                <label class="sr-only" :for="`pub-url-${item.id}`">已发布链接</label>
-                <input
-                  :id="`pub-url-${item.id}`"
-                  v-model="urlInputs[item.id]"
-                  type="url"
-                  class="ios-url-input publish-url-input"
-                  placeholder="发布后粘贴链接 https://..."
-                  required
-                  autocomplete="off"
-                  :disabled="wb.busy.value"
-                />
-              </div>
-              <div style="flex:1;min-width:160px;">
+              <div style="flex:1;min-width:200px;">
                 <label class="sr-only" :for="`pub-title-${item.id}`">小红书实际发布标题（若改动过）</label>
                 <input
                   :id="`pub-title-${item.id}`"
@@ -63,15 +50,15 @@
                   type="text"
                   maxlength="200"
                   class="ios-url-input publish-title-input"
-                  placeholder="平台实际发布标题（改了就填实际标题）"
+                  placeholder="小红书实际发布标题（没改保持默认即可）"
                   :disabled="wb.busy.value"
                   @input="e => { titleInputs[item.id] = e.target.value; }"
                 />
               </div>
-              <n-button attr-type="submit" type="primary" size="small" :disabled="wb.busy.value">登记已发布</n-button>
+              <n-button attr-type="submit" type="primary" size="small" :disabled="wb.busy.value">标记已发布</n-button>
             </div>
             <span class="muted-label" style="font-size:12px;">
-              提示：如果发小红书时改掉了 AI 原标题，在这里顺手改成平台上的真实标题，后续导入表格就能直接匹配。
+              复制正文发完笔记后点「标记已发布」即可；若在小红书改掉了 AI 标题，这里顺手改成实际标题方便后续导表匹配。
             </span>
           </form>
           <p v-if="errors[item.id]" class="form-error" role="alert">{{ errors[item.id] }}</p>
@@ -116,7 +103,7 @@
                 rel="noopener noreferrer"
                 referrerpolicy="no-referrer"
               >原文链接</a>
-              <span v-else class="muted-label">{{ item.externalRecord ? '平台表导入' : '网址不可用' }}</span>
+              <span v-else class="muted-label">{{ item.externalRecord ? '平台表导入' : '已手工标记发布' }}</span>
             </div>
 
             <form
@@ -168,7 +155,6 @@ const props = defineProps({
 });
 
 const publishTab = ref('pending');
-const urlInputs = reactive({});
 const titleInputs = reactive({});
 const errors = reactive({});
 const editingTitleId = ref('');
@@ -200,17 +186,13 @@ async function copyFull(item) {
 }
 
 function submitPublish(item) {
-  const rawUrl = (urlInputs[item.id] || '').trim();
-  if (!rawUrl) return;
   const errRef = {
     get value() { return errors[item.id] || ''; },
     set value(v) { errors[item.id] = v; },
   };
   props.wb.runAction(errRef, async () => {
-    const url = safeUrl(rawUrl);
-    if (!url) throw new Error('请输入合法的 https:// 网址。');
     const customTitle = (titleInputs[item.id] ?? '').trim();
-    const payload = { url };
+    const payload = {};
     if (customTitle && customTitle !== item.title) {
       payload.publishedTitle = customTitle;
     }
@@ -220,10 +202,9 @@ function submitPublish(item) {
       payload,
       { editorRefresh: true },
     );
-    urlInputs[item.id] = '';
     delete titleInputs[item.id];
     props.wb.invalidateReport();
-    props.wb.showToast('已登记发布，可在「已发布记录」或「数据复盘」查看。');
+    props.wb.showToast('已标记发布，可在「已发布记录」或「数据复盘」查看。');
   });
 }
 

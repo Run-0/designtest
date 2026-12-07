@@ -56,7 +56,7 @@ export function validStoredState(state, limits = STORAGE_LIMITS.json) {
     } else {
       if (['reviewed', 'approved', 'published'].includes(item.status) && item.review?.revision !== item.revision) return false;
       if (['approved', 'published'].includes(item.status) && item.review.checks.some(check => check.level === 'blocker')) return false;
-      if (item.status === 'published' ? !url(item.publishedUrl) || !date(item.publishedAt) : item.publishedUrl !== null || item.publishedAt !== null || item.metrics !== null) return false;
+      if (item.status === 'published' ? ((item.publishedUrl !== null && !url(item.publishedUrl)) || !date(item.publishedAt)) : item.publishedUrl !== null || item.publishedAt !== null || item.metrics !== null) return false;
     }
     const validMetricCore = entry => {
       if (!object(entry) || !date(entry.recordedAt) || !['views', 'likes', 'comments', 'saves'].every(key => number(entry[key], 0, 1_000_000_000))) return false;

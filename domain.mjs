@@ -296,8 +296,16 @@ function importMetricsBatch(state, body, { maxItems = 500, maxEvents = 300 } = {
     seenIds.add(itemId);
     const item = state.items.find(row => row.id === itemId && !row.archived);
     if (!item) fail(`找不到对应的活跃内容（${itemId}）。`, 404);
-    if (item.status !== 'published') {
-      fail(`「${item.title}」尚未在本工作台登记发布；请先在待发布页登记，或改为导入外部历史发布记录。`);
+    if (!['published', 'approved'].includes(item.status)) {
+      fail(`「${item.title}」尚未完成检查与人工确认（当前：${item.status}），请先在创作空间审核确认，或改导入为外部历史记录。`);
+    }
+    if (item.status === 'approved') {
+      if (item.review?.revision !== item.revision || item.review.checks.some(c => c.level === 'blocker')) {
+        fail(`「${item.title}」的审核已失效或存在阻断项，请重新检查确认后再导入。`);
+      }
+      item.status = 'published';
+      item.publishedUrl = item.publishedUrl ?? null;
+      item.publishedAt = optionalIsoDate(entry.publishedAt, '首次发布时间') || item.publishedAt || now();
     }
     const nextMetrics = buildMetricsSnapshot(entry, item.metrics, sourceKind);
     item.metrics = nextMetrics;
@@ -414,14 +422,16 @@ export function mutate(original, method, path, body = {}, options = {}) {
         event(state, 'approve', `用户已人工确认「${item.title}」第 ${item.revision} 版，尚未发布到平台。`, maxEvents);
       } else if (method === 'POST' && action === 'publish') {
         if (item.status !== 'approved') fail('请先完成检查并人工确认当前版本。');
-        item.publishedUrl = webUrl(body.url, true);
+        item.publishedUrl = own(body, 'url') && body.url !== undefined && body.url !== null && body.url !== ''
+          ? webUrl(body.url, true)
+          : null;
         const rawPubTitle = own(body, 'publishedTitle') && body.publishedTitle !== null
           ? text(body.publishedTitle, '实际发布标题', 200, false)
           : '';
         item.publishedTitle = rawPubTitle && rawPubTitle !== item.title ? rawPubTitle : null;
         item.publishedAt = now();
         item.status = 'published';
-        event(state, 'publish', `已登记「${item.publishedTitle || item.title}」的人工发布链接；系统没有向平台发送内容，也未验证链接内容。`, maxEvents);
+        event(state, 'publish', `已标记「${item.publishedTitle || item.title}」为已发布；系统没有向平台发送内容，也未验证链接内容。`, maxEvents);
       } else if (method === 'PATCH' && action === 'published-title') {
         if (item.status !== 'published') fail('仅已发布记录支持设置平台实际发布标题。');
         const nextPubTitle = text(body.publishedTitle ?? '', '平台实际发布标题', 200, false);

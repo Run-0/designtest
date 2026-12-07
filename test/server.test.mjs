@@ -782,7 +782,9 @@ test('HTTP：小红书数据预览导入、确认落盘与 AI 复盘诊断接口
   await write(server, 'PATCH', `/api/items/${pubId}`, { title: '专升本积分02', body: '这是一段包含完整解题步骤、易错点提示与适用范围核查的积分教学正文内容。'.repeat(2) });
   await write(server, 'POST', `/api/items/${pubId}/review`, {});
   await write(server, 'POST', `/api/items/${pubId}/approve`, {});
-  await write(server, 'POST', `/api/items/${pubId}/publish`, { url: 'https://www.xiaohongshu.com/explore/demo-02' });
+  const pubNoUrl = await write(server, 'POST', `/api/items/${pubId}/publish`, { publishedTitle: '专升本积分02' });
+  assert.equal(pubNoUrl.status, 200);
+  assert.equal(pubNoUrl.json.items[0].publishedUrl, null);
 
   const pasted = [
     '笔记基础信息\t曝光\t观看\t封面点击率\t点赞\t评论\t收藏\t涨粉\t分享\t人均观看时长\t弹幕',

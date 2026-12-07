@@ -441,11 +441,21 @@ test('编辑：校验长度与类型，空正文可以保存但不可确认，�
   rejects(next, 'POST', itemPath(id, 'approve'));
 });
 
-test('发布：非法或带凭据 URL 不能改变 approved 状态', () => {
+test('发布：支持免填链接一键标记已发布，同时仍拒绝非法或带凭据的异常 URL', () => {
+  for (const emptyUrl of [undefined, null, '']) {
+    let okState = planned();
+    const okId = okState.items[0].id;
+    okState = approve(okState, okId);
+    okState = apply(okState, 'POST', itemPath(okId, 'publish'), emptyUrl === undefined ? {} : { url: emptyUrl });
+    assert.equal(okState.items[0].status, 'published');
+    assert.equal(okState.items[0].publishedUrl, null);
+    assert.ok(Number.isFinite(Date.parse(okState.items[0].publishedAt)));
+  }
+
   let state = planned();
   const id = state.items[0].id;
   state = approve(state, id);
-  for (const url of [undefined, null, '', ' ', 123, {}, [], '/relative', 'http://example.com', 'javascript:alert(1)', 'file:///tmp/secret', 'https://user:password@example.com', 'https://example.com/\0', 'https://example.com/' + 'x'.repeat(2000)]) {
+  for (const url of [' ', 123, {}, [], '/relative', 'http://example.com', 'javascript:alert(1)', 'file:///tmp/secret', 'https://user:password@example.com', 'https://example.com/\0', 'https://example.com/' + 'x'.repeat(2000)]) {
     rejects(state, 'POST', itemPath(id, 'publish'), { url });
   }
   assert.equal(state.items[0].status, 'approved');
@@ -781,20 +791,44 @@ test('全漏斗指标与历史去重：手动更新保留历史天数，同一�
   assert.equal(rep.rows[0].snapshotCount, 2);
 });
 
-test('批量导入 /api/report/import-apply：更新已发布笔记并新增 externalRecord 历史记录，同时守卫状态机', () => {
+test('批量导入 /api/report/import-apply：更新已发布笔记、支持待发布自动转已发布并新增 externalRecord 历史记录，同时拦截未审核草稿', () => {
   let state = published();
   const pubId = state.items[0].id;
-  state = mutate(state, 'POST', '/api/plan', { count: 1 });
+  state = mutate(state, 'POST', '/api/plan', { count: 2 });
   const ideaId = state.items[1].id;
+  const approvedId = state.items[2].id;
+  state = mutate(state, 'PATCH', `/api/items/${approvedId}`, { title: '待发布对齐测试题', body: '这是一段完整包含操作步骤与核对边界的待发布正文。'.repeat(2) });
+  state = mutate(state, 'POST', `/api/items/${approvedId}/review`, {});
+  state = mutate(state, 'POST', `/api/items/${approvedId}/approve`, {});
 
-  // 拒绝将未在本工作台发布登记的 idea 直接作为 updates 目标
+  // 拒绝将尚未审核确认的 idea/draft/reviewed 直接作为 updates 目标
   assert.throws(
     () => mutate(state, 'POST', '/api/report/import-apply', {
       sourceKind: 'xiaohongshu_export',
       updates: [{ itemId: ideaId, views: 50, likes: 1, comments: 0, saves: 0 }],
     }),
-    /尚未在本工作台登记发布/,
+    /尚未完成检查与人工确认/,
   );
+
+  // 允许对已审核确认的 approved（待发布）条目对齐并自动标为 published（无需链接）
+  const withApprovedAligned = mutate(state, 'POST', '/api/report/import-apply', {
+    sourceKind: 'xiaohongshu_export',
+    updates: [{
+      itemId: approvedId,
+      title: '每日一积99（改标题）',
+      publishedAt: '2026-12-06T08:00:00.000Z',
+      bindPublishedTitle: true,
+      views: 120,
+      likes: 4,
+      comments: 1,
+      saves: 2,
+    }],
+  });
+  const alignedItem = withApprovedAligned.items.find(x => x.id === approvedId);
+  assert.equal(alignedItem.status, 'published');
+  assert.equal(alignedItem.publishedUrl, null);
+  assert.equal(alignedItem.publishedTitle, '每日一积99（改标题）');
+  assert.equal(alignedItem.metrics.views, 120);
 
   const next = mutate(state, 'POST', '/api/report/import-apply', {
     sourceKind: 'xiaohongshu_export',
@@ -823,8 +857,8 @@ test('批量导入 /api/report/import-apply：更新已发布笔记并新增 ext
     }],
   });
 
-  assert.equal(next.items.length, 3);
-  const ext = next.items[2];
+  assert.equal(next.items.length, 4);
+  const ext = next.items[3];
   assert.equal(ext.externalRecord, true);
   assert.equal(ext.status, 'published');
   assert.equal(ext.review, null);
