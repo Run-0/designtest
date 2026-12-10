@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, openSync, closeSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, writeSync, renameSync, existsSync, mkdirSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -56,6 +56,16 @@ export const PROVIDERS = {
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     probePath: '/models',
     keyLink: 'https://open.bigmodel.cn/',
+    noKeyNeeded: false,
+  },
+  MiMo: {
+    id: 'MiMo',
+    name: '小米 MiMo',
+    defaultModel: 'mimo-v2.6-flash',
+    seedModels: ['mimo-v2.6-flash', 'mimo-v2.6-pro'],
+    baseUrl: 'https://api.xiaomimimo.com/v1',
+    probePath: '/models',
+    keyLink: 'https://platform.xiaomimimo.com',
     noKeyNeeded: false,
   },
   SiliconFlow: {
@@ -199,6 +209,57 @@ export function estimateUsageCny(provider, _model, usage) {
   return Math.round(raw * 1_000_000) / 1_000_000;
 }
 
+const NON_CHAT_MODEL_RE = /(?:^|[-_.:/])(asr|tts|voiceclone|voicedesign|embedding|rerank|whisper|dall-e|moderation|realtime|audio|speech|video|image)(?:$|[-_.:/])/i;
+
+function normalizeModelsList(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 120 || /[\0\r\n]/.test(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+function filterDefaultChatModels(catalog) {
+  const list = normalizeModelsList(catalog);
+  const chatOnly = list.filter(id => !NON_CHAT_MODEL_RE.test(id));
+  return chatOnly.length > 0 && chatOnly.length < list.length ? chatOnly : null;
+}
+
+function validateModelArrayInput(rawList, label) {
+  if (!Array.isArray(rawList) || rawList.length > 200) {
+    throw new InputError(`${label}须为不超过 200 项的数组。`);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    if (typeof item !== 'string') {
+      throw new InputError(`${label}中每一项都必须是有效模型名称。`);
+    }
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 120 || /[\0\r\n]/.test(trimmed)) {
+      throw new InputError(`${label}中的模型名称长度须为 1 到 120 个字符。`);
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function resolveVisibleModels(entry) {
+  const catalog = Array.isArray(entry?.models) ? entry.models : [];
+  if (Array.isArray(entry?.selectedModels)) return [...entry.selectedModels];
+  return [...catalog];
+}
+
 export function buildPresetProvidersList({ excludeLocalOnly = false } = {}) {
   return Object.values(PROVIDERS)
     .filter(p => !p.hiddenInPresets && (!excludeLocalOnly || !p.noKeyNeeded))
@@ -212,11 +273,23 @@ export function buildPresetProvidersList({ excludeLocalOnly = false } = {}) {
       baseUrl: p.baseUrl,
       keyLink: p.keyLink || '',
       models: [...(p.seedModels || [])],
+      selectedModels: null,
+      visibleModels: [...(p.seedModels || [])],
     }));
 }
 
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
 // 仅描述本机保护与当日用量护栏状态，不探活远端接口，也不修改任何数据。
-export function describeAiAvailability({ configured, usageSummary, locked = false, now = Date.now() }) {
+export function describeAiAvailability({ configured, usageSummary, locked = false, lockInfo = null, now = Date.now() }) {
   const checkedAt = Number.isFinite(now) ? new Date(now).toISOString() : null;
   let code = 'ready';
   let message = '本机安全护栏已就绪，可尝试 AI 请求。';
@@ -231,7 +304,19 @@ export function describeAiAvailability({ configured, usageSummary, locked = fals
     message = '尚未配置可用的模型渠道。请在设置「AI 模型与连接」填写密钥；手动创作与已有草稿仍可使用。';
   } else if (locked) {
     code = 'request_locked';
-    message = '模型请求正在执行，或上次退出遗留了保护锁。请稍后刷新；若持续锁定，先核对进程，不能直接删锁。';
+    if (lockInfo?.kind === 'active') {
+      const elapsedSec = lockInfo.startedAt && Number.isFinite(Date.parse(lockInfo.startedAt))
+        ? Math.max(0, Math.round((now - Date.parse(lockInfo.startedAt)) / 1000))
+        : 0;
+      const taskName = lockInfo.taskLabel || 'AI 任务';
+      message = `模型请求正在执行「${taskName}」（已等待 ${elapsedSec} 秒），切换页面不会中断，完成后将自动刷新结果。`;
+    } else if (lockInfo?.kind === 'external') {
+      message = `检测到另一个工作台进程（PID ${lockInfo.pid}）正在调用模型，请稍后刷新查看。`;
+    } else if (lockInfo?.kind === 'stale') {
+      message = '检测到上次异常退出遗留的保护锁（当前无运行中任务），确认无其他任务后可点击「解除残留锁」恢复。';
+    } else {
+      message = '模型请求正在执行，或上次退出遗留了保护锁。请稍后刷新；若持续锁定，可在页面核对并解除残留锁。';
+    }
   } else if (!usageSummary.unlimited && typeof usageSummary.dailyLimitCny === 'number' && usageSummary.todaySpentCny >= usageSummary.dailyLimitCny) {
     code = 'daily_limit_reached';
     message = `已达到每日防刷上限（¥${usageSummary.dailyLimitCny.toFixed(2)}），明日北京时间 00:00 自动重置，也可在设置中开启「不限制」。`;
@@ -243,6 +328,7 @@ export function describeAiAvailability({ configured, usageSummary, locked = fals
     message,
     checkedAt,
     remoteChecked: false,
+    ...(code === 'request_locked' && lockInfo ? { lockInfo } : {}),
   };
 }
 
@@ -262,6 +348,10 @@ function createJsonUsageStore(directory, clock) {
     if (limit !== null && (typeof limit !== 'number' || !Number.isFinite(limit) || limit < MIN_DAILY_LIMIT_CNY || limit > MAX_DAILY_LIMIT_CNY)) {
       return false;
     }
+    const lastLimit = parsed.lastDailyLimitCny;
+    if (lastLimit !== undefined && lastLimit !== null && (typeof lastLimit !== 'number' || !Number.isFinite(lastLimit) || lastLimit < MIN_DAILY_LIMIT_CNY || lastLimit > MAX_DAILY_LIMIT_CNY)) {
+      return false;
+    }
     return parsed.logs.every(entry => entry && typeof entry.id === 'string' && typeof entry.dayKey === 'string');
   }
 
@@ -270,6 +360,7 @@ function createJsonUsageStore(directory, clock) {
       const initial = {
         schemaVersion: 1,
         dailyLimitCny: DEFAULT_DAILY_LIMIT_CNY,
+        lastDailyLimitCny: DEFAULT_DAILY_LIMIT_CNY,
         timezone: DEFAULT_TIMEZONE,
         updatedAt: new Date(clock()).toISOString(),
         logs: [],
@@ -292,8 +383,12 @@ function createJsonUsageStore(directory, clock) {
   return {
     getAiGuardSettings() {
       const data = readOrInit();
+      const lastDailyLimitCny = (typeof data.lastDailyLimitCny === 'number' && Number.isFinite(data.lastDailyLimitCny))
+        ? data.lastDailyLimitCny
+        : (typeof data.dailyLimitCny === 'number' && Number.isFinite(data.dailyLimitCny) ? data.dailyLimitCny : null);
       return {
         dailyLimitCny: data.dailyLimitCny,
+        lastDailyLimitCny,
         timezone: data.timezone || DEFAULT_TIMEZONE,
         updatedAt: data.updatedAt,
       };
@@ -305,9 +400,17 @@ function createJsonUsageStore(directory, clock) {
       }
       const data = readOrInit();
       data.dailyLimitCny = normalized === null ? null : Math.round(normalized * 100) / 100;
+      if (data.dailyLimitCny !== null) {
+        data.lastDailyLimitCny = data.dailyLimitCny;
+      }
       data.updatedAt = new Date(clock()).toISOString();
       atomic(usageFile, data);
-      return { dailyLimitCny: data.dailyLimitCny, timezone: data.timezone, updatedAt: data.updatedAt };
+      return {
+        dailyLimitCny: data.dailyLimitCny,
+        lastDailyLimitCny: (typeof data.lastDailyLimitCny === 'number' ? data.lastDailyLimitCny : data.dailyLimitCny) ?? null,
+        timezone: data.timezone,
+        updatedAt: data.updatedAt,
+      };
     },
     getAiUsageSummary(dayKey) {
       const roundCost = value => Math.round(Number(value || 0) * 1_000_000) / 1_000_000;
@@ -316,10 +419,14 @@ function createJsonUsageStore(directory, clock) {
       const todaySpentCny = roundCost(todayLogs.reduce((s, l) => s + (l.status === 'success' ? (Number(l.estimatedCny) || 0) : 0), 0));
       const totalSpentCny = roundCost(data.logs.reduce((s, l) => s + (l.status === 'success' ? (Number(l.estimatedCny) || 0) : 0), 0));
       const dailyLimitCny = data.dailyLimitCny;
+      const lastDailyLimitCny = (typeof data.lastDailyLimitCny === 'number' && Number.isFinite(data.lastDailyLimitCny))
+        ? data.lastDailyLimitCny
+        : dailyLimitCny;
       return {
         mode: 'daily_guard',
         dayKey,
         dailyLimitCny,
+        lastDailyLimitCny: lastDailyLimitCny ?? null,
         todaySpentCny,
         todayRemainingCny: dailyLimitCny === null ? null : Math.max(0, roundCost(dailyLimitCny - todaySpentCny)),
         todayAttempts: todayLogs.length,
@@ -332,7 +439,7 @@ function createJsonUsageStore(directory, clock) {
     },
     recordAiUsageStart(entry) {
       const data = readOrInit();
-      data.logs.push({ ...entry, status: 'pending', promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedCny: 0 });
+      data.logs.push({ ...entry, taskLabel: entry.taskLabel || null, status: 'pending', promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedCny: 0 });
       if (data.logs.length > 5000) data.logs = data.logs.slice(-5000);
       atomic(usageFile, data);
     },
@@ -341,6 +448,44 @@ function createJsonUsageStore(directory, clock) {
       const target = data.logs.find(l => l.id === entry.id);
       if (target) Object.assign(target, entry);
       atomic(usageFile, data);
+    },
+    listAiUsageLogs({ limit = 50, status = 'all' } = {}) {
+      const data = readOrInit();
+      const safeLimit = Math.min(100, Math.max(1, Number.isSafeInteger(limit) ? limit : 50));
+      const filterStatus = ['success', 'failed', 'pending'].includes(status) ? status : null;
+      const filtered = filterStatus ? data.logs.filter(l => l.status === filterStatus) : data.logs;
+      return filtered.slice(-safeLimit).reverse().map(l => {
+        const startMs = Date.parse(l.createdAt);
+        const endMs = l.completedAt ? Date.parse(l.completedAt) : NaN;
+        const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs ? endMs - startMs : null;
+        const preview = typeof l.responseShape?.contentPreview === 'string' ? l.responseShape.contentPreview : '';
+        let inferred = 'AI 调用';
+        if (typeof l.taskLabel === 'string' && l.taskLabel.trim()) inferred = l.taskLabel.trim();
+        else if (/"status"\s*:\s*"diagnosed"/.test(preview)) inferred = 'AI 诊断';
+        else if (/"status"\s*:\s*"refined"/.test(preview)) inferred = 'AI 局部微调';
+        else if (/"status"\s*:\s*"draft"/.test(preview)) inferred = 'AI 资料起草';
+        else if (/"status"\s*:\s*"plan"/.test(preview)) inferred = '选题规划';
+        else if (/"verdict"\s*:/.test(preview)) inferred = 'AI 对照核查';
+        else if (/"fit"\s*:/.test(preview)) inferred = '评估新想法';
+        else if (/"queries"\s*:/.test(preview)) inferred = '资料检索词';
+        return {
+          id: l.id,
+          dayKey: l.dayKey,
+          provider: l.provider || 'DeepSeek',
+          model: l.model || MODEL,
+          status: l.status || 'failed',
+          taskLabel: inferred,
+          promptTokens: Number(l.promptTokens || 0),
+          completionTokens: Number(l.completionTokens || 0),
+          totalTokens: Number(l.totalTokens || 0),
+          estimatedCny: Number(l.estimatedCny || 0),
+          errorMessage: l.errorMessage || null,
+          responseShape: l.responseShape || null,
+          createdAt: l.createdAt,
+          completedAt: l.completedAt || null,
+          durationMs,
+        };
+      });
     },
   };
 }
@@ -375,6 +520,7 @@ function buildSeedProviderMap({ excludeLocalOnly = false } = {}) {
       keyHint: '',
       verifiedAt: null,
       models: [...(meta.seedModels || [])],
+      selectedModels: null,
     });
   }
   return map;
@@ -416,8 +562,9 @@ export function createAiClient({
   let singleActiveModel = MODEL;
   const singleProviderMap = buildSeedProviderMap({ excludeLocalOnly: !allowLocalHttp });
 
-  // 多租户按 userId 分离的并发锁集合
+  // 多租户按 userId 分离的并发锁集合及进行中元数据
   const activeUsers = new Set();
+  const activeTaskStartedAt = new Map();
 
   if (!isDbMultiTenant) {
     if (existsSync(providersFile)) {
@@ -445,6 +592,7 @@ export function createAiClient({
             keyHint: typeof item.keyHint === 'string' ? item.keyHint : '',
             verifiedAt: item.verifiedAt ?? null,
             models: normalizedModels,
+            selectedModels: Array.isArray(item.selectedModels) ? normalizeModelsList(item.selectedModels) : null,
           });
         }
         if (typeof parsed.activeProviderId === 'string' && singleProviderMap.has(parsed.activeProviderId)) {
@@ -475,6 +623,7 @@ export function createAiClient({
             keyHint: '',
             verifiedAt: null,
             models: [],
+            selectedModels: null,
           });
         }
         const target = singleProviderMap.get(legId);
@@ -530,6 +679,7 @@ export function createAiClient({
         keyHint: row.keyHint || '',
         verifiedAt: row.verifiedAt || null,
         models: Array.isArray(row.models) && row.models.length ? row.models : [...(existing?.models || [])],
+        selectedModels: Array.isArray(row.selectedModels) ? normalizeModelsList(row.selectedModels) : null,
       });
     }
     const activeProviderId = dbState.activeProviderId && providerMap.has(dbState.activeProviderId)
@@ -560,6 +710,7 @@ export function createAiClient({
       keyHint: p.keyHint,
       verifiedAt: p.verifiedAt,
       models: p.models,
+      selectedModels: Array.isArray(p.selectedModels) ? [...p.selectedModels] : null,
     }));
     atomic(providersFile, {
       schemaVersion: 1,
@@ -613,12 +764,62 @@ export function createAiClient({
       baseUrl: p.baseUrl,
       keyLink: p.keyLink || '',
       models: [...p.models],
+      selectedModels: Array.isArray(p.selectedModels) ? [...p.selectedModels] : null,
+      visibleModels: resolveVisibleModels(p),
     }));
   }
 
+  function inspectLock(userId = 1) {
+    if (isDbMultiTenant ? activeUsers.has(userId) : busy) {
+      return {
+        kind: 'active',
+        startedAt: activeTaskStartedAt.get(userId) || null,
+        pid: process.pid,
+        pidAlive: true,
+        canClear: false,
+      };
+    }
+    if (!isDbMultiTenant && lockFile && existsSync(lockFile)) {
+      let pid = null;
+      let startedAt = null;
+      try {
+        const parsed = JSON.parse(readFileSync(lockFile, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          if (Number.isSafeInteger(parsed.pid)) pid = parsed.pid;
+          if (typeof parsed.startedAt === 'string') startedAt = parsed.startedAt;
+        }
+      } catch {
+        // 旧版空锁或测试写入的纯文本锁文件，视为可确认清理的残留锁
+      }
+      const externalAlive = Boolean(pid && pid !== process.pid && isPidAlive(pid));
+      return {
+        kind: externalAlive ? 'external' : 'stale',
+        pid,
+        pidAlive: externalAlive,
+        startedAt,
+        canClear: !externalAlive,
+      };
+    }
+    return null;
+  }
+
   function isLocked(userId = 1) {
-    if (isDbMultiTenant) return activeUsers.has(userId);
-    return busy || (lockFile ? existsSync(lockFile) : false);
+    return inspectLock(userId) !== null;
+  }
+
+  function clearStaleLock(userId = 1) {
+    const info = inspectLock(userId);
+    if (!info) return status(userId);
+    if (info.kind === 'active') {
+      throw new InputError('后台仍有 AI 任务正在运行，请等待完成，不能强制解除保护锁。', 409);
+    }
+    if (info.kind === 'external' && info.pidAlive) {
+      throw new InputError(`检测到另一个服务进程（PID ${info.pid}）仍在运行，请先核对或等待其结束。`, 409);
+    }
+    if (lockFile && existsSync(lockFile)) {
+      unlinkSync(lockFile);
+    }
+    return status(userId);
   }
 
   function status(userId = 1) {
@@ -632,6 +833,7 @@ export function createAiClient({
     const effectiveModel = displayEntry && displayEntry.id === activeEntry?.id
       ? (activeModel || displayEntry.models[0] || MODEL)
       : (displayEntry?.models[0] || MODEL);
+    const lockInfo = inspectLock(userId);
     return {
       configured: hasConfiguration,
       provider: displayEntry?.id || 'DeepSeek',
@@ -645,7 +847,8 @@ export function createAiClient({
       availability: describeAiAvailability({
         configured: hasConfiguration,
         usageSummary,
-        locked: isLocked(userId),
+        locked: lockInfo !== null,
+        lockInfo,
         now: nowMs,
       }),
     };
@@ -806,6 +1009,10 @@ export function createAiClient({
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       throw new InputError('渠道配置参数无效。');
     }
+    const explicitModels = input.models !== undefined ? validateModelArrayInput(input.models, '模型列表') : undefined;
+    const explicitSelected = input.selectedModels === undefined
+      ? undefined
+      : (input.selectedModels === null ? null : validateModelArrayInput(input.selectedModels, '可见模型列表'));
     const bundle = loadUserBundle(userId);
     const rawId = typeof input.id === 'string' ? input.id.trim() : '';
     const isNewCustom = input.custom === true && (!rawId || !bundle.providerMap.has(rawId));
@@ -827,6 +1034,7 @@ export function createAiClient({
         keyHint: '',
         verifiedAt: null,
         models: [],
+        selectedModels: null,
       };
     } else {
       entry = bundle.providerMap.get(rawId);
@@ -862,7 +1070,7 @@ export function createAiClient({
         observed = extractModelIds(await readOnly('/models', probeKey, cleanUrl));
       } catch (error) {
         if (entry.custom && error?.httpStatus && error.httpStatus !== 401 && error.httpStatus !== 403) {
-          syncWarning = `该自定义接口未提供 /models 列表（HTTP ${error.httpStatus}），后续可在工作区下拉框直接输入模型名称使用。`;
+          syncWarning = `该自定义接口未提供 /models 列表（HTTP ${error.httpStatus}），后续可在工作区下拉框或下方模型筛选手动添加模型名称。`;
         } else {
           throw error;
         }
@@ -879,20 +1087,41 @@ export function createAiClient({
       entry.verifiedAt = new Date(clock()).toISOString();
     }
     if (observed.length) {
-      entry.models = observed;
+      const mergedCatalog = explicitModels?.length
+        ? normalizeModelsList([...observed, ...explicitModels])
+        : observed;
+      entry.models = mergedCatalog;
+    } else if (explicitModels !== undefined) {
+      entry.models = explicitModels;
     } else if (!entry.models.length && PROVIDERS[entry.id]?.seedModels?.length) {
       entry.models = [...PROVIDERS[entry.id].seedModels];
     }
 
+    if (explicitSelected !== undefined) {
+      entry.selectedModels = explicitSelected;
+      if (Array.isArray(explicitSelected) && explicitSelected.length) {
+        entry.models = normalizeModelsList([...entry.models, ...explicitSelected]);
+      }
+    } else if (observed.length) {
+      if (Array.isArray(entry.selectedModels)) {
+        // 保留用户已勾选的工作区模型，不让重同步自动把不需要的语音/全量模型重新塞回去。
+        entry.selectedModels = entry.selectedModels.filter(m => entry.models.includes(m));
+      } else {
+        // 首次同步尚未手动筛选时，如存在 asr/tts 等非对话模型则默认自动排除，仅保留对话模型。
+        entry.selectedModels = filterDefaultChatModels(entry.models);
+      }
+    }
+
+    const visibleForEntry = resolveVisibleModels(entry);
     bundle.providerMap.set(entry.id, entry);
     const curActive = bundle.providerMap.get(bundle.activeProviderId) || bundle.providerMap.get('DeepSeek');
     let nextActiveProviderId = bundle.activeProviderId;
     let nextActiveModel = bundle.activeModel;
     if (!isEntryReady(curActive) || input.activate === true) {
       nextActiveProviderId = entry.id;
-      nextActiveModel = entry.models[0] || PROVIDERS[entry.id]?.defaultModel || 'default';
-    } else if (bundle.activeProviderId === entry.id && observed.length && !observed.includes(bundle.activeModel)) {
-      nextActiveModel = observed[0];
+      nextActiveModel = visibleForEntry[0] || entry.models[0] || PROVIDERS[entry.id]?.defaultModel || 'default';
+    } else if (bundle.activeProviderId === entry.id && visibleForEntry.length && !visibleForEntry.includes(bundle.activeModel)) {
+      nextActiveModel = visibleForEntry[0];
     }
 
     if (isDbMultiTenant) {
@@ -920,13 +1149,19 @@ export function createAiClient({
     const apiKey = decryptKeyForUser(userId, entry);
     const observed = extractModelIds(await readOnly('/models', apiKey, entry.baseUrl));
     if (!observed.length) {
-      throw new InputError(`未能从「${entry.name}」读取到模型列表，可在工作区下拉框直接输入模型 ID 使用。`);
+      throw new InputError(`未能从「${entry.name}」读取到模型列表，可在工作区下拉框或设置里手动添加模型 ID 使用。`);
     }
     entry.models = observed;
+    if (Array.isArray(entry.selectedModels)) {
+      entry.selectedModels = entry.selectedModels.filter(m => observed.includes(m));
+    } else {
+      entry.selectedModels = filterDefaultChatModels(observed);
+    }
     entry.verifiedAt = entry.verifiedAt || new Date(clock()).toISOString();
+    const visibleForEntry = resolveVisibleModels(entry);
     let nextActiveModel = bundle.activeModel;
-    if (bundle.activeProviderId === entry.id && !observed.includes(nextActiveModel)) {
-      nextActiveModel = observed[0];
+    if (bundle.activeProviderId === entry.id && visibleForEntry.length && !visibleForEntry.includes(nextActiveModel)) {
+      nextActiveModel = visibleForEntry[0];
     }
 
     if (isDbMultiTenant) {
@@ -967,7 +1202,8 @@ export function createAiClient({
       const nextReady = [...bundle.providerMap.values()].find(isEntryReady);
       if (nextReady) {
         nextActiveProviderId = nextReady.id;
-        nextActiveModel = nextReady.models[0] || PROVIDERS[nextReady.id]?.defaultModel || 'default';
+        const nextReadyVisible = resolveVisibleModels(nextReady);
+        nextActiveModel = nextReadyVisible[0] || nextReady.models[0] || PROVIDERS[nextReady.id]?.defaultModel || 'default';
       } else {
         nextActiveProviderId = 'DeepSeek';
         nextActiveModel = MODEL;
@@ -1010,6 +1246,9 @@ export function createAiClient({
     if (!entry.models.includes(cleanModel)) {
       entry.models.push(cleanModel);
     }
+    if (Array.isArray(entry.selectedModels) && !entry.selectedModels.includes(cleanModel)) {
+      entry.selectedModels.push(cleanModel);
+    }
 
     if (isDbMultiTenant) {
       providerStore.setUserActiveModel(userId, {
@@ -1017,6 +1256,7 @@ export function createAiClient({
         activeModel: cleanModel,
         providerId: entry.id,
         models: entry.models,
+        selectedModels: entry.selectedModels,
       });
     } else {
       singleActiveProviderId = entry.id;
@@ -1047,25 +1287,32 @@ export function createAiClient({
     if (!summary.unlimited && typeof summary.dailyLimitCny === 'number' && summary.todaySpentCny >= summary.dailyLimitCny) {
       throw new InputError(`已达到每日防刷上限（¥${summary.dailyLimitCny.toFixed(2)}），明日北京时间 00:00 自动重置，也可在设置开启「不限制」。`);
     }
-    if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(name => !['tools', 'tool_choice', 'response_format'].includes(name))) {
+    if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(name => !['tools', 'tool_choice', 'response_format', 'taskLabel'].includes(name))) {
       throw new InputError('模型请求超出已授权参数范围。');
     }
+    const { taskLabel: rawTaskLabel = '', ...apiOptions } = options;
+    if (typeof rawTaskLabel !== 'string' || rawTaskLabel.length > 40) {
+      throw new InputError('任务标签参数无效。');
+    }
+    const taskLabel = rawTaskLabel.trim() || null;
 
     const effectiveModel = bundle.activeModel || entry.models[0] || MODEL;
     const isDeepSeek = entry.id === 'DeepSeek';
+    const isMiMo = entry.id === 'MiMo' || /(^|[^a-z])mimo([^a-z]|$)/i.test(effectiveModel);
     const isReasoner = /reasoner|r1|qwq|^o[134]/i.test(effectiveModel);
     const payload = {
       model: effectiveModel,
       messages,
       stream: false,
       max_tokens: MAX_OUTPUT_TOKENS,
-      ...options,
+      ...apiOptions,
     };
-    if (isDeepSeek && !isReasoner) {
+    if ((isDeepSeek || isMiMo) && !isReasoner) {
+      // 小米 MiMo 与 DeepSeek 非推理型号默认关闭长思考，防止把 1600 输出额度耗在思考链上造成 JSON 截断。
       payload.thinking = { type: 'disabled' };
     }
 
-    if (payload.model !== effectiveModel || payload.stream !== false || payload.max_tokens !== MAX_OUTPUT_TOKENS || (isDeepSeek && !isReasoner && payload.thinking?.type !== 'disabled')) {
+    if (payload.model !== effectiveModel || payload.stream !== false || payload.max_tokens !== MAX_OUTPUT_TOKENS || ((isDeepSeek || isMiMo) && !isReasoner && payload.thinking?.type !== 'disabled')) {
       throw new InputError('模型请求超出已授权参数范围。');
     }
     if (payload.tools && (!Array.isArray(payload.tools) || payload.tools.length !== 1 || payload.tools[0]?.type !== 'function' || payload.tools[0]?.function?.name !== 'read_materials')) {
@@ -1078,6 +1325,7 @@ export function createAiClient({
 
     if (isDbMultiTenant) activeUsers.add(userId);
     else busy = true;
+    activeTaskStartedAt.set(userId, new Date(clock()).toISOString());
 
     const requestId = randomUUID();
     let recordedStart = false;
@@ -1086,8 +1334,14 @@ export function createAiClient({
       if (!isDbMultiTenant && lockFile) {
         try {
           lockHandle = openSync(lockFile, 'wx', 0o600);
+          try {
+            writeSync(lockHandle, JSON.stringify({
+              pid: process.pid,
+              startedAt: activeTaskStartedAt.get(userId),
+            }));
+          } catch { /* 锁文件写入元信息失败不影响排他锁本身 */ }
         } catch (error) {
-          if (error.code === 'EEXIST') throw new InputError('另一个本机实例正在调用模型，或上次退出遗留了保护锁。未继续花费，请稍后或人工检查。', 409);
+          if (error.code === 'EEXIST') throw new InputError('另一个本机实例正在调用模型，或上次退出遗留了保护锁。未继续花费，请稍后或核对解除残留锁。', 409);
           throw error;
         }
       }
@@ -1107,6 +1361,7 @@ export function createAiClient({
         dayKey,
         provider: entry.id,
         model: effectiveModel,
+        taskLabel,
         createdAt: new Date(clock()).toISOString(),
       });
       recordedStart = true;
@@ -1192,6 +1447,7 @@ export function createAiClient({
       if (error instanceof InputError) throw error;
       throw new InputError('模型请求超时或连接失败。已保留原稿，没有自动重试。');
     } finally {
+      activeTaskStartedAt.delete(userId);
       if (isDbMultiTenant) activeUsers.delete(userId);
       else busy = false;
       if (lockHandle !== undefined) {
@@ -1230,6 +1486,15 @@ export function createAiClient({
     };
   }
 
+  function listUsageLogs({ limit = 50, status: filterStatus = 'all' } = {}, userId = 1) {
+    const nowMs = clock();
+    const summary = safeUsageSummary(nowMs, userId);
+    const logs = typeof usageAdapter.listAiUsageLogs === 'function'
+      ? usageAdapter.listAiUsageLogs({ userId, limit, status: filterStatus })
+      : [];
+    return { summary, logs };
+  }
+
   function forUser(userId = 1) {
     return {
       status: () => status(userId),
@@ -1241,6 +1506,8 @@ export function createAiClient({
       setActiveModel: input => setActiveModel(input, userId),
       chat: (messages, options) => chat(messages, options, userId),
       probeBalance: () => probeBalance(userId),
+      clearStaleLock: () => clearStaleLock(userId),
+      listUsageLogs: opts => listUsageLogs(opts, userId),
     };
   }
 
@@ -1256,6 +1523,8 @@ export function createAiClient({
     setActiveModel,
     chat,
     probeBalance,
+    clearStaleLock,
+    listUsageLogs,
     forUser,
   };
 }

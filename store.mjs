@@ -92,9 +92,44 @@ export function validStoredState(state, limits = STORAGE_LIMITS.json) {
         if (!Array.isArray(ai.retrievedChunks) || ai.retrievedChunks.length > 20 || !ai.retrievedChunks.every(c => object(c) && string(c.chunkId, 100) && string(c.sourceId, 100) && string(c.sourceTitle, 200) && string(c.text, 5000))) return false;
       }
     }
+    if (item.versions !== undefined) {
+      if (!Array.isArray(item.versions) || item.versions.length > 10) return false;
+      if (!item.versions.every(v => object(v) && string(v.id, 100) && number(v.revision, 0, 1_000_000) &&
+          string(v.title, 200) && string(v.body, 20000, true) &&
+          ['manual', 'ai-draft', 'ai-refine', 'restore'].includes(v.source) &&
+          string(v.note, 200, true) && date(v.savedAt))) return false;
+    }
     return true;
   })) return false;
   if (new Set(state.items.map(item => item.id)).size !== state.items.length) return false;
+  if (state.playbook !== undefined) {
+    if (!Array.isArray(state.playbook) || state.playbook.length > 20) return false;
+    if (state.playbook.filter(p => p?.enabled === true).length > 10) return false;
+    if (!state.playbook.every(p => object(p) && string(p.id, 100) && string(p.rule, 120) && string(p.evidence, 160, true) &&
+        typeof p.enabled === 'boolean' && Array.isArray(p.scope) && p.scope.length >= 1 && p.scope.length <= 3 &&
+        p.scope.every(s => ['planning', 'idea', 'draft'].includes(s)) && date(p.createdAt) && date(p.updatedAt))) return false;
+    if (new Set(state.playbook.map(p => p.id)).size !== state.playbook.length) return false;
+  }
+  if (state.diagnoses !== undefined) {
+    if (!Array.isArray(state.diagnoses) || state.diagnoses.length > 5) return false;
+    if (!state.diagnoses.every(d => object(d) && string(d.id, 100) && date(d.createdAt) &&
+        string(d.question, 1200, true) && number(d.measuredCount, 1, 100000) &&
+        string(d.model, 80, true) && string(d.provider, 60, true) &&
+        string(d.directAnswer, 600) && string(d.coreConclusion, 240) &&
+        Array.isArray(d.comparisons) && d.comparisons.length >= 1 && d.comparisons.length <= 4 &&
+        d.comparisons.every(c => object(c) && string(c.label, 40) && string(c.detail, 320)) &&
+        Array.isArray(d.concreteFixes) && d.concreteFixes.length >= 1 && d.concreteFixes.length <= 4 &&
+        d.concreteFixes.every(c => object(c) && string(c.area, 40) && string(c.beforeOrIssue, 200, true) && string(c.suggestion, 360)) &&
+        Array.isArray(d.nextTopics) && d.nextTopics.length >= 1 && d.nextTopics.length <= 3 &&
+        d.nextTopics.every(t => object(t) && string(t.title, 120) && string(t.angle, 320) && string(t.reason, 420) &&
+          number(t.estimatedMinutes, 20, 180) && Array.isArray(t.sourceIds) && t.sourceIds.every(sid => string(sid, 100)) &&
+          typeof t.needsMaterials === 'boolean') &&
+        Array.isArray(d.suggestedRules) && d.suggestedRules.length <= 2 &&
+        d.suggestedRules.every(r => object(r) && string(r.rule, 120) && string(r.evidence, 160, true) && string(r.reason, 200, true)) &&
+        Array.isArray(d.staleRuleHints) && d.staleRuleHints.length <= 3 &&
+        d.staleRuleHints.every(h => object(h) && string(h.ruleId, 100) && string(h.ruleText, 120) && string(h.advice, 220)))) return false;
+    if (new Set(state.diagnoses.map(d => d.id)).size !== state.diagnoses.length) return false;
+  }
   return state.events.every(entry => object(entry) && string(entry.id, 100) && string(entry.type, 100) && string(entry.message, 4000) && date(entry.createdAt));
 }
 

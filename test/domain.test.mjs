@@ -43,7 +43,7 @@ function approve(state, id) {
 
 function publish(state, id) {
   state = approve(state, id);
-  return apply(state, 'POST', itemPath(id, 'publish'), { url: 'https://example.com/post' });
+  return apply(state, 'POST', itemPath(id, 'publish'), {});
 }
 
 function published(count = 1) {
@@ -325,7 +325,7 @@ test('检查：两种冒号占位符“[待补充：…]”均阻止人工确认
     assert.equal(candidate.items[0].status, 'reviewed');
     assert.ok(candidate.items[0].review.checks.some(check => check.level === 'blocker' && /占位/.test(check.message)));
     rejects(candidate, 'POST', itemPath(id, 'approve'));
-    rejects(candidate, 'POST', itemPath(id, 'publish'), { url: 'https://example.com/post' });
+    rejects(candidate, 'POST', itemPath(id, 'publish'), {});
   }
 });
 
@@ -333,7 +333,7 @@ test('状态机：PATCH 保存草稿 → review → approve → publish，只登
   let state = planned();
   const id = state.items[0].id;
   rejects(state, 'POST', itemPath(id, 'approve'));
-  rejects(state, 'POST', itemPath(id, 'publish'), { url: 'https://example.com/post' });
+  rejects(state, 'POST', itemPath(id, 'publish'), {});
   state = apply(state, 'PATCH', itemPath(id), { body: BODY });
   assert.equal(state.items[0].status, 'draft');
   assert.equal(state.items[0].revision, 1);
@@ -343,16 +343,18 @@ test('状态机：PATCH 保存草稿 → review → approve → publish，只登
   assert.equal(state.items[0].review.revision, 1);
   assert.ok(Number.isFinite(Date.parse(state.items[0].review.createdAt)));
   assert.ok(state.items[0].review.checks.some(check => check.level === 'pass'));
-  rejects(state, 'POST', itemPath(id, 'publish'), { url: 'https://example.com/post' });
+  rejects(state, 'POST', itemPath(id, 'publish'), {});
   state = apply(state, 'POST', itemPath(id, 'approve'));
   assert.equal(state.items[0].status, 'approved');
   assert.equal(state.items[0].publishedAt, null);
   rejects(state, 'POST', itemPath(id, 'metrics'), { views: 1, likes: 0, comments: 0, saves: 0 });
-  state = apply(state, 'POST', itemPath(id, 'publish'), { url: ' HTTPS://EXAMPLE.COM:443/post ' });
+  state = apply(state, 'POST', itemPath(id, 'publish'), { publishedTitle: '正式发布标题' });
   assert.equal(state.items[0].status, 'published');
-  assert.equal(state.items[0].publishedUrl, 'https://example.com/post');
+  assert.equal(state.items[0].publishedUrl, null);
+  assert.equal(state.items[0].publishedTitle, '正式发布标题');
   assert.ok(Number.isFinite(Date.parse(state.items[0].publishedAt)));
   assert.match(state.events[0].message, /系统没有向平台发送内容/);
+  assert.doesNotMatch(state.events[0].message, /链接/);
 });
 
 test('审核：空正文阻止确认，warning 不冒充事实核查也不等于 blocker', () => {
@@ -386,7 +388,7 @@ for (const status of ['reviewed', 'approved']) {
       assert.equal(state.items[0].status, 'draft');
       assert.equal(state.items[0].review, null);
       rejects(state, 'POST', itemPath(id, 'approve'));
-      rejects(state, 'POST', itemPath(id, 'publish'), { url: 'https://example.com/post' });
+      rejects(state, 'POST', itemPath(id, 'publish'), {});
       const stale = structuredClone(state);
       stale.items[0].status = 'reviewed';
       stale.items[0].review = oldReview;
@@ -441,25 +443,16 @@ test('编辑：校验长度与类型，空正文可以保存但不可确认，�
   rejects(next, 'POST', itemPath(id, 'approve'));
 });
 
-test('发布：支持免填链接一键标记已发布，同时仍拒绝非法或带凭据的异常 URL', () => {
-  for (const emptyUrl of [undefined, null, '']) {
+test('发布：全链路统一免填链接一键标记已发布，即使请求传入 url 也不保存外链', () => {
+  for (const body of [{}, { url: undefined }, { url: null }, { url: '' }, { url: 'https://example.com/ignored' }, { url: 'not-a-url' }]) {
     let okState = planned();
     const okId = okState.items[0].id;
     okState = approve(okState, okId);
-    okState = apply(okState, 'POST', itemPath(okId, 'publish'), emptyUrl === undefined ? {} : { url: emptyUrl });
+    okState = apply(okState, 'POST', itemPath(okId, 'publish'), body);
     assert.equal(okState.items[0].status, 'published');
     assert.equal(okState.items[0].publishedUrl, null);
     assert.ok(Number.isFinite(Date.parse(okState.items[0].publishedAt)));
   }
-
-  let state = planned();
-  const id = state.items[0].id;
-  state = approve(state, id);
-  for (const url of [' ', 123, {}, [], '/relative', 'http://example.com', 'javascript:alert(1)', 'file:///tmp/secret', 'https://user:password@example.com', 'https://example.com/\0', 'https://example.com/' + 'x'.repeat(2000)]) {
-    rejects(state, 'POST', itemPath(id, 'publish'), { url });
-  }
-  assert.equal(state.items[0].status, 'approved');
-  assert.equal(state.items[0].publishedUrl, null);
 });
 
 test('已发布：锁定标题正文、审核、重复确认和重复登记', () => {
@@ -468,7 +461,7 @@ test('已发布：锁定标题正文、审核、重复确认和重复登记', ()
   rejects(state, 'PATCH', itemPath(id), { title: '不应保存' });
   rejects(state, 'PATCH', itemPath(id), { body: BODY });
   for (const action of ['review', 'approve', 'publish']) {
-    rejects(state, 'POST', itemPath(id, action), { url: 'https://example.com/changed' });
+    rejects(state, 'POST', itemPath(id, action), {});
   }
 });
 
@@ -487,7 +480,7 @@ test('引用资料：草稿与已发布引用不能删除，未引用资料可�
   rejects(state, 'DELETE', `/api/sources/${sourceId}`);
   state = apply(state, 'POST', itemPath(id, 'review'));
   state = apply(state, 'POST', itemPath(id, 'approve'));
-  state = apply(state, 'POST', itemPath(id, 'publish'), { url: 'https://example.com/post' });
+  state = apply(state, 'POST', itemPath(id, 'publish'), {});
   rejects(state, 'DELETE', `/api/sources/${sourceId}`);
 });
 
@@ -910,4 +903,120 @@ test('发布标题别名（publishedTitle）：发布时登记、独立改别名
   });
   assert.equal(state.items[0].publishedTitle, '专升本 | 每日一积05');
   assert.equal(report(state).rows[0].publishedTitle, '专升本 | 每日一积05');
+});
+
+test('复盘经验卡（Playbook）：增改开关删校验、总量20条与启用10条上限', () => {
+  let state = createInitialState();
+  state = mutate(state, 'POST', '/api/playbook', {
+    rule: '标题直接点明易错点与题型',
+    evidence: '第 1-3 篇点击率明显更高',
+  });
+  assert.equal(state.playbook.length, 1);
+  assert.equal(state.playbook[0].enabled, true);
+  assert.deepEqual(state.playbook[0].scope, ['planning', 'idea', 'draft']);
+
+  // 重复规则拒绝
+  rejects(state, 'POST', '/api/playbook', { rule: '标题直接点明易错点与题型' });
+
+  // 再启用 9 条达到 10 条生效上限，第 11 条启用拒绝，但可新增为停用状态（最多总计 20 条）
+  for (let i = 2; i <= 10; i += 1) {
+    state = mutate(state, 'POST', '/api/playbook', { rule: `经验规则 ${i}` });
+  }
+  assert.equal(state.playbook.filter(p => p.enabled).length, 10);
+  rejects(state, 'POST', '/api/playbook', { rule: '第 11 条启用规则' });
+  state = mutate(state, 'POST', '/api/playbook', { rule: '第 11 条备用规则', enabled: false });
+  assert.equal(state.playbook.length, 11);
+
+  // 停用一条后，再把备用规则启用成功，并支持改字与删除
+  const firstId = state.playbook[state.playbook.length - 1].id;
+  const standbyId = state.playbook[0].id;
+  state = mutate(state, 'PATCH', `/api/playbook/${firstId}`, { enabled: false });
+  state = mutate(state, 'PATCH', `/api/playbook/${standbyId}`, { enabled: true, rule: '更新后的经验规则' });
+  assert.equal(state.playbook.find(p => p.id === standbyId).rule, '更新后的经验规则');
+  state = mutate(state, 'DELETE', `/api/playbook/${firstId}`, {});
+  assert.equal(state.playbook.length, 10);
+  rejects(state, 'DELETE', '/api/playbook/missing-id', {}, 404);
+});
+
+test('AI 诊断记录留档：保留最近 5 条并支持删除，同时清理无效 sourceIds', () => {
+  let state = source(createInitialState(), '实测资料A');
+  const validSourceId = state.sources.at(-1).id;
+  for (let i = 1; i <= 6; i += 1) {
+    state = mutate(state, 'POST', '/api/report/diagnoses', {
+      question: `第 ${i} 轮提问`,
+      measuredCount: 3,
+      model: 'deepseek-chat',
+      provider: 'DeepSeek',
+      directAnswer: `直接回答 ${i}`,
+      coreConclusion: `核心结论 ${i}`,
+      comparisons: [{ label: '好坏对比', detail: '第 1 篇比第 2 篇更直白' }],
+      concreteFixes: [{ area: '标题改写', beforeOrIssue: '太泛', suggestion: '改成带题型和痛点的新标题' }],
+      nextTopics: [{
+        title: `新选题 ${i}`,
+        angle: '切入视角',
+        reason: '验证改法',
+        estimatedMinutes: 30,
+        sourceIds: [validSourceId, 'fake-id'],
+      }],
+      suggestedRules: [{ rule: `经验 ${i}`, evidence: '数据对比', reason: '提升点击' }],
+      staleRuleHints: [],
+    });
+  }
+  assert.equal(state.diagnoses.length, 5, '最多只保留最新 5 条诊断记录');
+  assert.equal(state.diagnoses[0].question, '第 6 轮提问');
+  assert.deepEqual(state.diagnoses[0].nextTopics[0].sourceIds, [validSourceId]);
+  assert.equal(state.diagnoses[0].nextTopics[0].needsMaterials, false);
+
+  const dropId = state.diagnoses[0].id;
+  state = mutate(state, 'DELETE', `/api/report/diagnoses/${dropId}`, {});
+  assert.equal(state.diagnoses.length, 4);
+  rejects(state, 'DELETE', `/api/report/diagnoses/${dropId}`, {}, 404);
+});
+
+test('草稿历史版本：自动保留最近 10 版快照、支持恢复并清空旧审核、拒绝过期版本与已发布项', () => {
+  let state = planned(1);
+  const id = state.items[0].id;
+
+  // 首次从空正文保存不产生空快照
+  state = mutate(state, 'PATCH', itemPath(id), { title: '草稿第1版', body: '这是第一版完整正文内容，用于验证草稿历史版本自动存档功能。'.repeat(2) });
+  assert.equal((state.items[0].versions || []).length, 0);
+
+  // 连续修改 12 次，只保留最近 10 版（最新在前）
+  for (let i = 2; i <= 12; i += 1) {
+    state = mutate(state, 'PATCH', itemPath(id), {
+      title: `草稿第${i}版`,
+      body: `这是第 ${i} 版正文内容，用于检验自动留存最近十个版本上限。`.repeat(2),
+      versionSource: i % 2 === 0 ? 'manual' : 'ai-refine',
+      versionNote: `第 ${i} 次修改前`,
+    });
+  }
+  assert.equal(state.items[0].versions.length, 10);
+  assert.equal(state.items[0].versions[0].title, '草稿第11版');
+  assert.equal(state.items[0].versions[9].title, '草稿第2版');
+
+  // 先通过 review + approve，再恢复历史版本 -> 应把当前第 12 版存档并退回 draft + 清空 review
+  state = mutate(state, 'POST', itemPath(id, 'review'), {});
+  state = mutate(state, 'POST', itemPath(id, 'approve'), {});
+  assert.equal(state.items[0].status, 'approved');
+  const revBeforeRestore = state.items[0].revision;
+  const targetVer = state.items[0].versions.find(v => v.title === '草稿第5版');
+  assert.ok(targetVer);
+
+  // 过期 expectedRevision 返回 409
+  rejects(state, 'POST', itemPath(id, 'restore-version'), { versionId: targetVer.id, expectedRevision: revBeforeRestore - 1 }, 409);
+  rejects(state, 'POST', itemPath(id, 'restore-version'), { versionId: 'missing-ver', expectedRevision: revBeforeRestore }, 404);
+
+  state = mutate(state, 'POST', itemPath(id, 'restore-version'), { versionId: targetVer.id, expectedRevision: revBeforeRestore });
+  assert.equal(state.items[0].title, '草稿第5版');
+  assert.equal(state.items[0].status, 'draft');
+  assert.equal(state.items[0].review, null);
+  assert.equal(state.items[0].revision, revBeforeRestore + 1);
+  assert.equal(state.items[0].versions[0].title, '草稿第12版');
+  assert.equal(state.items[0].versions[0].source, 'restore');
+
+  // 已发布内容禁止恢复历史版本
+  state = mutate(state, 'POST', itemPath(id, 'review'), {});
+  state = mutate(state, 'POST', itemPath(id, 'approve'), {});
+  state = mutate(state, 'POST', itemPath(id, 'publish'), {});
+  rejects(state, 'POST', itemPath(id, 'restore-version'), { versionId: targetVer.id }, 400);
 });

@@ -128,18 +128,141 @@ const PAGE_SCRIPT = String.raw`async () => {
     $('#daily-unlimited-switch').click();
     await waitIdle();
     await waitFor(() => $('#connection-budget').textContent.includes('已关闭每日上限'), '拨动不限制开关未能立即保存生效');
+    const unlimitedInput = $('#daily-limit-input input');
+    if (!unlimitedInput || unlimitedInput.value !== '' || unlimitedInput.placeholder !== '不限制') {
+      throw new Error('开启不限制后每日上限输入框应置空并提示不限制，不能继续误显 5');
+    }
     $('#daily-unlimited-switch').click();
     await waitIdle();
     await waitFor(() => $('#connection-budget').textContent.includes('日上限') && shown($('#save-guard-btn')), '关闭不限制后未能自动恢复日上限');
+    set('#daily-limit-input input', '28');
+    $('#daily-limit-input input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await waitIdle();
+    await waitFor(() => $('#connection-budget').textContent.includes('¥28.00') && $('#guard-feedback')?.textContent.includes('¥28.00'), '回车保存自定义每日上限失败或缺少生效提示');
+    $('#daily-unlimited-switch').click();
+    await waitIdle();
+    $('#daily-unlimited-switch').click();
+    await waitIdle();
+    await waitFor(() => $('#connection-budget').textContent.includes('¥28.00'), '从不限制切回后应记住上次设过的 ¥28.00，而不是回到 5 元');
+    set('#daily-limit-input input', '5');
     $('#save-guard-btn').click();
     await waitIdle();
-    $('#close-settings-modal').click();
-    await waitFor(() => !shown($('#settings-modal')), '设置弹窗未关闭');
+    await waitFor(() => $('#connection-budget').textContent.includes('¥5.00'), '恢复默认 ¥5.00 失败');
+
+    // 验证「设置 -> AI 运行记录」独立页签与筛选器正常渲染
+    $('#settings-tab-logs').click();
+    await waitFor(() => shown($('#settings-pane-logs')) && shown($('#logs-today-spent')) && shown($('#ai-usage-logs-list')), 'AI 运行记录页签未渲染');
+    $('#logs-filter-success').click();
+    await waitIdle();
+    $('#logs-filter-all').click();
+    await waitIdle();
+    $('#settings-tab-ai').click();
+    await waitFor(() => shown($('#settings-pane-ai')), '切回 AI 模型与连接页签失败');
+
+    // 验证选择出现在工作区的模型弹出多选框（全选/单选/搜索）+ 测试连通醒目反馈横幅（模拟返回，不触网）
+    const origFetch = window.fetch;
+    try {
+      const mockedCatalog = ['mimo-v2.5-tts', 'mimo-v2.6-flash', 'mimo-v2.6-pro'];
+      let mockedSelected = null;
+      let mockedConnected = false;
+      window.fetch = async (url, opts) => {
+        if (String(url) === '/api/connection/provider' && opts?.method === 'POST') {
+          const parsed = JSON.parse(opts.body || '{}');
+          mockedConnected = true;
+          if (parsed.selectedModels !== undefined) mockedSelected = parsed.selectedModels;
+          return new Response(JSON.stringify({
+            configured: true,
+            provider: 'MiMo',
+            providerId: 'MiMo',
+            providerName: '小米 MiMo',
+            model: mockedSelected?.[0] || 'mimo-v2.6-flash',
+            baseUrl: 'https://api.xiaomimimo.com/v1',
+            savedProviderId: 'MiMo',
+            observedModelIds: parsed.syncModels === false ? [] : mockedCatalog,
+            syncWarning: '',
+            providers: [{
+              id: 'MiMo',
+              name: '小米 MiMo',
+              custom: false,
+              noKeyNeeded: false,
+              hasKey: true,
+              keyHint: 'sk-m••••0001',
+              baseUrl: 'https://api.xiaomimimo.com/v1',
+              keyLink: 'https://platform.xiaomimimo.com',
+              models: mockedCatalog,
+              selectedModels: mockedSelected,
+              visibleModels: mockedSelected ?? mockedCatalog,
+            }],
+            usageSummary: { mode: 'daily_guard', dayKey: '2026-12-08', dailyLimitCny: 5, lastDailyLimitCny: 5, todaySpentCny: 0, todayRemainingCny: 5, todayAttempts: 0, totalSpentCny: 0, totalAttempts: 0, unlimited: false },
+            availability: { code: 'ready', canGenerateDraft: true, message: '本机安全护栏已就绪，可尝试 AI 请求。', checkedAt: '2026-12-08T00:00:00.000Z', remoteChecked: false },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (String(url) === '/api/connection/status' && mockedConnected) {
+          return new Response(JSON.stringify({
+            configured: true,
+            provider: 'MiMo',
+            providerId: 'MiMo',
+            providerName: '小米 MiMo',
+            model: mockedSelected?.[0] || 'mimo-v2.6-flash',
+            baseUrl: 'https://api.xiaomimimo.com/v1',
+            providers: [{
+              id: 'MiMo',
+              name: '小米 MiMo',
+              custom: false,
+              noKeyNeeded: false,
+              hasKey: true,
+              keyHint: 'sk-m••••0001',
+              baseUrl: 'https://api.xiaomimimo.com/v1',
+              keyLink: 'https://platform.xiaomimimo.com',
+              models: mockedCatalog,
+              selectedModels: mockedSelected,
+              visibleModels: mockedSelected ?? mockedCatalog,
+            }],
+            usageSummary: { mode: 'daily_guard', dayKey: '2026-12-08', dailyLimitCny: 5, lastDailyLimitCny: 5, todaySpentCny: 0, todayRemainingCny: 5, todayAttempts: 0, totalSpentCny: 0, totalAttempts: 0, unlimited: false },
+            availability: { code: 'ready', canGenerateDraft: true, message: '本机安全护栏已就绪，可尝试 AI 请求。', checkedAt: '2026-12-08T00:00:00.000Z', remoteChecked: false },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return origFetch(url, opts);
+      };
+      set('#ai-key-input', 'sk-mock-mimo-ui-check-0001');
+      $('#test-sync-provider-btn').click();
+      await waitFor(() => shown($('#ai-connect-feedback')) && $('#ai-connect-feedback').textContent.includes('连通测试成功'), '点测试连通并同步模型后未出现醒目横幅反馈');
+      $('#model-visibility-trigger').click();
+      await waitFor(() => shown($('#model-visibility-panel')) && shown($('#model-select-all-checkbox')), '工作区可见模型下拉多选面板未打开');
+      const panelRect = $('#model-visibility-panel').getBoundingClientRect();
+      const addRowRect = $('#model-visibility-panel .model-picker-custom-add').getBoundingClientRect();
+      if (panelRect.top < 0 || panelRect.bottom > window.innerHeight || addRowRect.bottom > window.innerHeight) {
+        throw new Error('模型多选面板底部被窗口截断：top=' + Math.round(panelRect.top) + ', bottom=' + Math.round(addRowRect.bottom) + ', vh=' + window.innerHeight);
+      }
+      const modelCheckboxes = document.querySelectorAll('#model-visibility-panel .model-picker-item .n-checkbox');
+      if (modelCheckboxes.length !== 3) throw new Error('模型多选列表未完整渲染拉取到的 3 个模型');
+      modelCheckboxes[0].click();
+      await waitFor(() => $('#model-visibility-trigger').textContent.includes('已选 2 个'), '取消勾选后工作区可见模型数量未实时变化');
+      $('#model-visibility-trigger').click();
+      await waitFor(() => !shown($('#model-visibility-panel')), '关闭模型多选下拉面板失败');
+      await waitFor(() => $('#model-visibility-trigger').textContent.includes('已选 2 个'), '关闭面板后应已保存选中模型数量');
+
+      // 确认主工作区模型切换器只呈现勾选的那 2 个模型，不再出现未选中的 tts 模型
+      $('#close-settings-modal').click();
+      await waitFor(() => !shown($('#settings-modal')), '设置弹窗未关闭');
+      $('#plan-model-selector .n-base-selection').click();
+      await waitFor(() => document.querySelectorAll('.n-base-select-option').length > 0, '工作区模型下拉列表未展开');
+      const dropdownText = Array.from(document.querySelectorAll('.n-base-select-option')).map(el => el.textContent).join(' | ');
+      if (!dropdownText.includes('mimo-v2.6-flash') || !dropdownText.includes('mimo-v2.6-pro') || dropdownText.includes('mimo-v2.5-tts')) {
+        throw new Error('工作区模型下拉筛选未生效：' + dropdownText);
+      }
+      document.body.click();
+    } finally {
+      window.fetch = origFetch;
+    }
+
+    window.dispatchEvent(new Event('focus'));
+    await waitIdle();
     await go('idea');
     if (!$('#idea-model-selector')) throw new Error('评估想法页缺少模型切换组件');
     await go('studio');
     if (!$('#studio-model-selector')) throw new Error('创作空间缺少模型切换组件');
-    if (!$('#ai-draft').disabled) throw new Error('AI 按钮应禁用');
+    await waitFor(() => $('#ai-draft').disabled, '恢复真实未配置状态后 AI 按钮应禁用');
     return msg;
   });
 
@@ -319,11 +442,89 @@ const PAGE_SCRIPT = String.raw`async () => {
   });
 
   await step('编辑、检查并送入待发布（内嵌页签）', async () => {
-    set('#editor-body', '这是浏览器回归脚本写入的完整正文，不是真实发布内容。把一周任务分为必须完成、可以推进、暂缓处理三类，再为每一项写下下一步动作。周末检查实际完成情况，并根据记录调整安排。本段仅用于验证编辑、检查、人工确认与发布登记流程，不声称已经验证效率收益。');
+    const firstBody = '这是浏览器回归脚本写入的完整正文，不是真实发布内容。把一周任务分为必须完成、可以推进、暂缓处理三类，再为每一项写下下一步动作。周末检查实际完成情况，并根据记录调整安排。本段仅用于验证编辑、检查、人工确认与发布登记流程，不声称已经验证效率收益。';
+    set('#editor-body', firstBody);
     await waitFor(() => !$('#save-draft').disabled, '输入正文后保存按钮未启用');
     $('#save-draft').click();
     await waitIdle();
     await waitFor(() => $('#save-indicator')?.textContent === '已保存', '点击保存修改未能完成保存');
+
+    // 验证二次保存自动生成历史版本快照并支持一键回退
+    set('#editor-body', firstBody + ' 追加第二版修订段落用于验证草稿历史版本回退。');
+    await waitFor(() => !$('#save-draft').disabled, '修改正文后保存按钮未启用');
+    $('#save-draft').click();
+    await waitIdle();
+    await waitFor(() => shown($('#open-versions-btn')) && $('#open-versions-btn').textContent.includes('1'), '二次保存后未显示历史版本计数按钮');
+    $('#open-versions-btn').click();
+    await waitFor(() => shown($('#draft-versions-panel')) && shown($('#restore-version-0')), '草稿历史版本弹窗未渲染');
+    $('#restore-version-0').click();
+    await waitFor(() => {
+      const dlg = $('#confirm-dialog');
+      return shown(dlg) && shown($('#confirm-dialog-ok')) && !dlg.className.includes('enter-') && !dlg.parentElement?.className.includes('enter-');
+    }, '恢复历史版本未弹出确认框');
+    $('#confirm-dialog-ok').click();
+    await waitIdle();
+    await waitFor(() => !shown($('#draft-versions-panel')) && $('#editor-body').value === firstBody && $('#open-versions-btn').textContent.includes('2'), '恢复历史版本后正文未回退或未保留恢复前快照');
+
+    // 验证 AI 局部微调面板与快捷指令（使用模拟接口并与真实后端状态同步，不触网）
+    const origRefineFetch = window.fetch;
+    try {
+      window.fetch = async (url, opts) => {
+        if (String(url) === '/api/connection/status') {
+          return new Response(JSON.stringify({
+            configured: true,
+            provider: 'DeepSeek',
+            providerId: 'DeepSeek',
+            providerName: 'DeepSeek',
+            model: 'deepseek-chat',
+            usageSummary: { mode: 'daily_guard', dayKey: '2026-12-10', dailyLimitCny: 5, todaySpentCny: 0, todayRemainingCny: 5, todayAttempts: 0, totalSpentCny: 0, totalAttempts: 0, unlimited: false },
+            availability: { canGenerateDraft: true, code: 'ready', message: '已就绪', checkedAt: '2026-12-10T01:00:00.000Z', remoteChecked: false },
+            providers: [{ id: 'DeepSeek', name: 'DeepSeek', hasKey: true, visibleModels: ['deepseek-chat'], models: ['deepseek-chat'] }],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        const m = String(url).match(/^\/api\/items\/([^/]+)\/ai-refine$/);
+        if (m && opts?.method === 'POST') {
+          const refinedBody = '为什么每周计划总是虎头蛇尾？' + firstBody;
+          const patchRes = await origRefineFetch('/api/items/' + m[1], {
+            method: 'PATCH',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              title: $('#editor-title').value,
+              body: refinedBody,
+              versionSource: 'ai-refine',
+              versionNote: '微调前（指令：开头更有悬念）',
+            }),
+          });
+          const nextState = await patchRes.json();
+          return new Response(JSON.stringify({ state: nextState, changeSummary: '已把开头改为痛点设问，保留原核心结构。' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return origRefineFetch(url, opts);
+      };
+      if (shown($('#studio-refresh-ai-status'))) {
+        $('#studio-refresh-ai-status').click();
+      } else {
+        window.dispatchEvent(new Event('focus'));
+      }
+      await waitFor(() => !$('#ai-draft').disabled, '模拟 AI 就绪状态未刷新生效');
+      await waitFor(() => shown($('#toggle-ai-refine-btn')), '有正文时未显示 AI 局部微调按钮');
+      $('#toggle-ai-refine-btn').click();
+      await waitFor(() => shown($('#ai-refine-panel')) && shown($('#refine-preset-0')), 'AI 局部微调面板未展开');
+      $('#refine-preset-0').click();
+      await waitFor(() => !$('#run-ai-refine-btn').disabled && $('#ai-refine-instruction input')?.value === '开头更有悬念', '点击微调快捷标签未回填指令');
+      $('#run-ai-refine-btn').click();
+      await waitIdle();
+      await waitFor(() => shown($('#ai-refine-summary')) && $('#editor-body').value.includes('为什么每周计划总是虎头蛇尾'), 'AI 局部微调后未更新正文或未显示改写摘要');
+    } finally {
+      window.fetch = origRefineFetch;
+    }
+    await new Promise(r => setTimeout(r, 120));
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => $('#ai-draft').disabled && shown($('#ai-draft-status-hint')), '恢复真实未配置状态后 AI 按钮应重新禁用');
+
     if (!$('#clear-body-btn') || !$('#exit-studio-draft-btn')) throw new Error('清空正文或腾空退出按钮未渲染');
     $('#exit-studio-draft-btn').click();
     await waitFor(() => shown($('#editor-empty')) && shown($('#resume-draft-btn')), '点击腾空退出应清空创作空间并保留继续写入口');
@@ -371,21 +572,22 @@ const PAGE_SCRIPT = String.raw`async () => {
     await waitFor(() => document.querySelectorAll('.publish-history-row').length > 0, '发布管理-已发布记录未显示刚发布的内容');
     if (!$('#publish-history-list').textContent.includes('专升本｜每日一积03')
       || !$('#publish-history-list').textContent.includes('创作原稿标题')
-      || !$('#publish-history-list').textContent.includes('已手工标记发布')) {
-      throw new Error('已发布记录未正确展示实际平台标题别名或标记状态');
+      || !$('#publish-history-list').textContent.includes('已手工标记发布')
+      || $('#publish-history-list').textContent.includes('原文链接')) {
+      throw new Error('已发布记录未正确展示实际平台标题别名或标记状态，或仍残留原文链接');
     }
     document.querySelector('.publish-history-row').click();
     await waitFor(() => shown($('#page-studio')) && shown($('#studio-readonly-banner')), '从已发布列表点击未能以只读模式打开');
+    if (!$('#published-info') || $('#published-info').textContent.includes('网址不可用') || $('#published-info').textContent.includes('打开已发布链接') || $('#published-info a')) {
+      throw new Error('原稿详情不应再展示已发布链接或“网址不可用”提示');
+    }
   });
 
-  await step('文件上传导入小红书表格（别名自动对齐+外部记录）与 AI 诊断一键建选题', async () => {
+  await step('文件上传导入小红书表格（别名自动对齐+外部记录）并在独立「AI 诊断」页完成大白话诊断、采纳经验卡与一键建选题', async () => {
     await go('report');
-    await waitFor(() => shown($('#xhs-import-card')) && shown($('#ai-diagnose-card')), '文件导入或 AI 诊断卡片未渲染');
-    if ($('#page-report #metrics-form') || $('#page-report #xhs-paste-input') || $('#page-report #publish-history-list')) {
-      throw new Error('数据复盘不应再保留手动录入表单、网页粘贴框或已发布内容板块');
-    }
-    if ($('#run-ai-diagnose-btn').disabled !== true) {
-      throw new Error('尚无指标数据时诊断按钮应处于禁用状态');
+    await waitFor(() => shown($('#xhs-import-card')) && shown($('#report-go-diagnose-btn')), '文件导入卡片或去 AI 诊断按钮未渲染');
+    if ($('#page-report #metrics-form') || $('#page-report #xhs-paste-input') || $('#page-report #publish-history-list') || $('#page-report #ai-diagnose-card')) {
+      throw new Error('数据复盘不应再保留手动录入表单、网页粘贴框、已发布内容或内嵌 AI 诊断卡片');
     }
 
     const csvContent = [
@@ -410,6 +612,11 @@ const PAGE_SCRIPT = String.raw`async () => {
     await waitIdle();
     await waitFor(() => !shown($('#xhs-import-preview-body')), '确认导入后弹窗未关闭');
     await waitFor(() => $('#report-rows').textContent.includes('每日一积03') && $('#report-funnel-stats').textContent.includes('622'), '导入后未展示漏斗曝光与对齐记录');
+    document.querySelector('#report-rows .table-link-btn').click();
+    await waitFor(() => shown($('#page-studio')) && shown($('#published-info')), '从数据复盘点击行未能打开已发布详情');
+    if ($('#published-info').textContent.includes('网址不可用') || $('#published-info').textContent.includes('打开已发布链接') || $('#published-info a')) {
+      throw new Error('从数据复盘打开原稿详情不应再展示发布链接或“网址不可用”');
+    }
 
     // 验证外部导入记录也进入了「发布管理 -> 已发布记录」并可只读打开
     await go('publish');
@@ -418,9 +625,14 @@ const PAGE_SCRIPT = String.raw`async () => {
     const extHistoryRow = [...document.querySelectorAll('.publish-history-row')].find(el => el.textContent.includes('外部导入') && el.textContent.includes('每日一积03'));
     extHistoryRow.click();
     await waitFor(() => shown($('#page-studio')) && $('#studio-readonly-banner')?.textContent.includes('外部平台发布记录'), '外部记录未能正确显示外部只读提示');
+    if ($('#published-info').textContent.includes('网址不可用') || $('#published-info').textContent.includes('打开已发布链接') || $('#published-info a')) {
+      throw new Error('外部导入记录详情不应再展示发布链接或“网址不可用”');
+    }
 
-    // 验证 AI 复盘诊断结果面板与一键加入待写选题（模拟响应，不触发真实费用）
+    // 验证 AI 复盘诊断结果面板、流光思考动画、跨页不断连胶囊与残留锁一键解除（模拟响应，不触发真实费用）
     const origFetch = window.fetch.bind(window);
+    let releaseDiag = null;
+    let mockStaleLock = false;
     window.fetch = async (url, opts) => {
       if (String(url).includes('/api/connection/status')) {
         return new Response(JSON.stringify({
@@ -437,37 +649,53 @@ const PAGE_SCRIPT = String.raw`async () => {
             unlimited: false,
             dailyLimitCny: 5,
           },
-          availability: {
-            code: 'ready',
-            canGenerateDraft: true,
-            remoteChecked: false,
-            checkedAt: new Date().toISOString(),
-            summary: '模拟已连接',
-            message: '模拟就绪',
-          },
+          availability: mockStaleLock
+            ? {
+                code: 'request_locked',
+                canGenerateDraft: false,
+                remoteChecked: false,
+                checkedAt: new Date().toISOString(),
+                message: '检测到上次异常退出遗留的保护锁（当前无运行中任务），可点击解除。',
+                lockInfo: { kind: 'stale', canClear: true },
+              }
+            : {
+                code: 'ready',
+                canGenerateDraft: true,
+                remoteChecked: false,
+                checkedAt: new Date().toISOString(),
+                summary: '模拟已连接',
+                message: '模拟就绪',
+              },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       if (String(url).includes('/api/report/ai-diagnose')) {
+        await new Promise(resolve => { releaseDiag = resolve; });
         return new Response(JSON.stringify({
           status: 'diagnosed',
           measuredCount: 3,
-          sampleCaveat: '当前仅有 3 篇样本，仅供参考，不能推断因果。',
-          headlineDiagnosis: '封面点击率约 15.4%，建议测试结尾涨粉引导。',
-          funnelFindings: [
-            { stage: '封面点击率', level: 'strength', message: '达到 15.4%，标题清晰。' },
-            { stage: '涨粉效率', level: 'bottleneck', message: '总涨粉 1 人，建议尾图加入合集关注引导。' },
+          question: '为什么第二篇浏览低？',
+          directAnswer: '你最近两篇里，第一篇标题直接点明了具体考点，点开率明显高于第二篇只写编号的写法。',
+          coreConclusion: '标题不够具体、缺少读者一眼看懂的考点收益，导致曝光后没人点。',
+          comparisons: [
+            { label: '标题对比', detail: '第一篇写了“专升本｜每日一积03”，第二篇只有“每日一积03”。' },
+          ],
+          concreteFixes: [
+            { area: '标题改写', beforeOrIssue: '只写编号看不出内容', suggestion: '可改写为：《每日一积04｜定积分换元别再忘改上下限》' },
           ],
           nextTopics: [
             {
               title: '每日一积04｜易错定积分对比卡',
               angle: '延续编号风格并测试结尾引导',
-              reason: '基于 15.4% 点击率样本做对照实验',
+              reason: '基于高点击样本做对照实验',
               estimatedMinutes: 35,
               sourceIds: [],
               needsMaterials: true,
             },
           ],
-          trendHookNotes: '可参考“避坑对比”结构。',
+          suggestedRules: [
+            { rule: '标题直接点明具体题型与避坑点', evidence: '对比历史高点击笔记得出', reason: '提升首页推荐点击率' },
+          ],
+          staleRuleHints: [],
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       return origFetch(url, opts);
@@ -477,23 +705,58 @@ const PAGE_SCRIPT = String.raw`async () => {
         $('#studio-refresh-ai-status').click();
         await waitIdle();
       }
-      await go('report');
+      await go('diagnose');
+      await waitFor(() => shown($('#diagnose-question-input')), '独立 AI 诊断页未正确渲染');
       if ($('#run-ai-diagnose-btn').disabled) {
-        if ($('#report-refresh-ai-status')) {
-          $('#report-refresh-ai-status').click();
-        } else {
-          $('#open-settings-modal').click();
-          await waitFor(() => shown($('#settings-modal')), '设置弹窗未打开');
-          $('#settings-tab-ai').click();
-          $('#close-settings-modal').click();
-        }
+        $('#open-settings-modal').click();
+        await waitFor(() => shown($('#settings-modal')), '设置弹窗未打开');
+        $('#settings-tab-ai').click();
+        $('#refresh-ai-status').click();
+        await waitIdle();
+        $('#close-settings-modal').click();
         await waitFor(() => !$('#run-ai-diagnose-btn').disabled, '模拟 AI 连接就绪后诊断按钮未启用');
       }
-      set('#xhs-trend-hint', '热点对比句式：3 步看懂高数陷阱');
+      set('#diagnose-question-input', '为什么第二篇浏览低？');
       await waitFor(() => !$('#run-ai-diagnose-btn').disabled, '诊断按钮未处于可点击状态');
       $('#run-ai-diagnose-btn').click();
+      await waitFor(
+        () => shown($('#ai-thinking-card'))
+          && shown($('#ai-thinking-card .ai-shimmer-text'))
+          && shown($('#ai-thinking-card .ai-thought-chain'))
+          && shown($('#ai-thinking-card .ai-skel-grid')),
+        '发起 AI 诊断后未展示等待流光动效与骨架屏',
+      );
+      await go('report');
+      await waitFor(() => shown($('#ai-background-pill')) && $('#ai-background-pill').textContent.includes('AI 诊断'), '切到其他页时未显示跨页悬浮进度胶囊');
+      window.dispatchEvent(new Event('focus'));
+      if (!shown($('#ai-background-pill'))) throw new Error('切回窗口焦点后进行中任务胶囊意外消失');
+      $('#ai-background-pill button').click();
+      await waitFor(() => shown($('#page-diagnose')) && shown($('#ai-thinking-card')), '从悬浮进度胶囊返回 AI 诊断页失败');
+      if (releaseDiag) releaseDiag();
       await waitIdle();
-      await waitFor(() => shown($('#ai-diagnose-result')) && shown($('#adopt-diag-topic-0')), 'AI 漏斗诊断结果或推荐选题卡片未渲染');
+      await waitFor(() => shown($('#ai-diagnose-result')) && shown($('#adopt-rule-0')) && shown($('#adopt-diag-topic-0')), 'AI 诊断大白话结果、经验卡建议或推荐选题卡片未渲染');
+      if ($('#ai-diagnose-result').textContent.includes('不是系统指令') || $('#ai-diagnose-result').textContent.includes('样本/字段缺失')) {
+        throw new Error('AI 诊断结果不应再出现防注入官腔或漏斗字段缺失提示');
+      }
+      $('#adopt-rule-0').click();
+      await waitIdle();
+      await waitFor(() => $('#adopt-rule-0').textContent.includes('已采纳到经验卡'), '点击采纳为经验后按钮状态未更新');
+
+      mockStaleLock = true;
+      window.dispatchEvent(new Event('focus'));
+      await waitFor(() => shown($('#diag-unlock-stale-btn')), '残留保护锁状态下未展示「解除残留锁」按钮');
+      mockStaleLock = false;
+      window.dispatchEvent(new Event('focus'));
+      await waitFor(() => !shown($('#diag-unlock-stale-btn')), '恢复就绪后残留锁提示未清除');
+
+      $('#open-settings-modal').click();
+      await waitFor(() => shown($('#settings-modal')) && shown($('#settings-playbook-list')), '设置中经验卡列表未展示');
+      if (!$('#settings-playbook-list').textContent.includes('标题直接点明具体题型与避坑点')) {
+        throw new Error('已采纳的经验卡未出现在设置-账号人设底稿经验卡列表中');
+      }
+      $('#close-settings-modal').click();
+      await waitFor(() => !shown($('#settings-modal')), '设置弹窗未关闭');
+
       $('#adopt-diag-topic-0').click();
       await waitIdle();
       await waitFor(() => $('#adopt-diag-topic-0').textContent.includes('已加入待写选题'), '点击加入待写选题后按钮状态未更新');
@@ -533,7 +796,7 @@ const NARROW_SCRIPT = String.raw`async () => {
     observer.observe(document.body, { subtree: true, childList: true, attributes: true });
   });
   const overflow = [];
-  for (const page of ['planning', 'idea', 'studio', 'sources', 'publish', 'report']) {
+  for (const page of ['planning', 'idea', 'studio', 'sources', 'publish', 'report', 'diagnose']) {
     $('[data-page="' + page + '"]').click();
     await waitFor(() => shown($('#page-' + page)));
     if (document.documentElement.scrollWidth > window.innerWidth + 1) overflow.push(page);

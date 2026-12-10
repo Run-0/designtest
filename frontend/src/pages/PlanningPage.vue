@@ -36,13 +36,23 @@
             :disabled="wb.busy.value"
           />
           <ModelSelector id="plan-model-selector" :wb="wb" />
-          <n-button id="ai-plan-btn" type="primary" size="small" :loading="wb.busy.value" :disabled="wb.busy.value" @click="triggerAiPlan">
-            生成选题建议
+          <n-button id="ai-plan-btn" type="primary" size="small" :loading="wb.aiTask.active && wb.aiTask.page === 'planning'" :disabled="wb.busy.value || wb.aiTask.active" @click="triggerAiPlan">
+            {{ (wb.aiTask.active && wb.aiTask.page === 'planning') ? `正在规划 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : '生成选题建议' }}
           </n-button>
         </div>
       </div>
 
       <p v-if="planError" id="plan-error" class="form-error" role="alert">{{ planError }}</p>
+
+      <AiThinkingCard
+        v-if="wb.aiTask.active && wb.aiTask.page === 'planning'"
+        :label="wb.aiTask.label"
+        :steps="wb.aiTask.steps"
+        :elapsed-sec="wb.aiTask.elapsedSec"
+        :recovered="wb.aiTask.recovered"
+        :model-label="wb.activeModelLabel.value"
+        compact
+      />
 
       <!-- 手动加一条 -->
       <div v-if="manualOpen" id="manual-topic-panel" class="ios-inset-panel">
@@ -258,6 +268,7 @@ import { ref, computed } from 'vue';
 import { NTabs, NTab, NInput, NButton, NTag, NEmpty, NSelect } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
 import ModelSelector from '../components/ModelSelector.vue';
+import AiThinkingCard from '../components/AiThinkingCard.vue';
 import { STATUS_META } from '../theme.js';
 import { formatNumber, sortNewest } from '../composables/useWorkbench.js';
 
@@ -405,33 +416,37 @@ function submitManualTopic() {
 function triggerAiPlan() {
   const count = Number(planCount.value) || 3;
   const focus = focusInput.value.trim();
-  props.wb.runAction(planError, async () => {
-    gap.value = null;
-    try {
-      const res = await props.wb.request('/api/plan/ai-suggest', { method: 'POST', body: { count, focus } });
-      planSummary.value = res.reason || '智能体推荐选题';
-      overlapReport.value = res.overlapReport || null;
-      overlapExpanded.value = false;
-      candidates.value = (res.candidates || []).map(c => ({ ...c, checked: !c.overlapInfo?.duplicateRisk }));
-      adoptError.value = '';
-      if (overlapReport.value?.hasDuplicateCandidates) {
-        props.wb.showToast(`已生成 ${candidates.value.length} 个建议；疑似撞车项已默认取消勾选`);
-      } else if (hasOverlapNotice.value) {
-        props.wb.showToast(`已生成 ${candidates.value.length} 个建议；已自动提示资料重叠与避重`);
-      } else {
-        props.wb.showToast(`已生成 ${candidates.value.length} 个建议选题`);
+  props.wb.runAiTask({
+    page: 'planning',
+    label: '生成选题建议',
+    steps: ['扫描知识库资料与历史已发覆盖度', '匹配聚焦方向并过滤撞车题目', '生成可直接开写的新选题建议'],
+    errorRef: planError,
+    task: async () => {
+      gap.value = null;
+      try {
+        const res = await props.wb.request('/api/plan/ai-suggest', { method: 'POST', body: { count, focus } });
+        planSummary.value = res.reason || '智能体推荐选题';
+        overlapReport.value = res.overlapReport || null;
+        overlapExpanded.value = false;
+        candidates.value = (res.candidates || []).map(c => ({ ...c, checked: !c.overlapInfo?.duplicateRisk }));
+        adoptError.value = '';
+        if (overlapReport.value?.hasDuplicateCandidates) {
+          props.wb.showToast(`已生成 ${candidates.value.length} 个建议；疑似撞车项已默认取消勾选`);
+        } else if (hasOverlapNotice.value) {
+          props.wb.showToast(`已生成 ${candidates.value.length} 个建议；已自动提示资料重叠与避重`);
+        } else {
+          props.wb.showToast(`已生成 ${candidates.value.length} 个建议选题`);
+        }
+      } catch (error) {
+        if (error?.code === 'needs_materials' && error.data?.gap) {
+          candidates.value = [];
+          overlapReport.value = null;
+          gap.value = error.data.gap;
+          return;
+        }
+        throw error;
       }
-    } catch (error) {
-      if (error?.code === 'needs_materials' && error.data?.gap) {
-        candidates.value = [];
-        overlapReport.value = null;
-        gap.value = error.data.gap;
-        return;
-      }
-      throw error;
-    } finally {
-      void props.wb.loadConnectionStatus();
-    }
+    },
   });
 }
 

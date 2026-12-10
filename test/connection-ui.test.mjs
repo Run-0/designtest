@@ -262,47 +262,17 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     assert.equal(f.connection.view().canGenerateDraft, true);
   });
 
-  test('30 秒失鲜使用单调时钟，系统时间前后跳变不延长许可', async t => {
+  test('去除 30 秒失鲜锁：时间经过或系统时间跳变不再自动锁灰按钮，仍以服务端状态为准', async t => {
     const f = fixture(t);
     await f.connection.refresh();
     f.setWallNow(Date.parse('2100-01-01T00:00:00Z'));
     assert.equal(f.connection.view().canGenerateDraft, true);
-    f.advance(29999);
+    f.advance(60000);
     f.setWallNow(Date.parse('2000-01-01T00:00:00Z'));
     assert.equal(f.connection.view().fresh, true);
     assert.equal(f.connection.view().canGenerateDraft, true);
-    const notifications = f.onChange.mock.callCount();
-    f.advance(1);
-    assert.equal(f.connection.view().fresh, false);
-    assert.equal(f.connection.view().canGenerateDraft, false);
-    assert.match(f.connection.view().label, /需刷新/);
-    assert.equal(f.onChange.mock.callCount(), notifications + 1);
-    assert.equal(f.views.at(-1).canGenerateDraft, false, '到期定时器必须通知消费页面禁用');
-    assert.equal(f.timers.size, 0);
-    assert.equal(f.fetch.mock.callCount(), 1, '失鲜不得自动发起请求');
-  });
-
-  test('GET 和 JSON 读取延迟均从 30 秒新鲜有效期中扣除', async t => {
-    const f = fixture(t);
-    const response = deferred();
-    const body = deferred();
-    const readJson = t.mock.fn(() => body.promise);
-    f.replyWith(() => response.promise);
-    const pending = f.connection.refresh();
-    f.advance(2000);
-    response.resolve({ ok: true, json: readJson });
-    await Promise.resolve();
-    assert.equal(readJson.mock.callCount(), 1);
-    f.advance(3000);
-    assert.equal(f.connection.view().canGenerateDraft, false, 'JSON 尚未读取完时不得允许');
-    body.resolve(statusData());
-    await pending;
-    assert.equal(f.connection.view().canGenerateDraft, true);
-    f.advance(24999);
-    assert.equal(f.connection.view().canGenerateDraft, true);
-    f.advance(1);
-    assert.equal(f.connection.view().fresh, false, '有效期从请求开始计算，不从响应完成重新起算');
-    assert.equal(f.connection.view().canGenerateDraft, false);
+    assert.equal(f.timers.size, 0, '不应创建任何 30 秒倒计时器');
+    assert.equal(f.fetch.mock.callCount(), 1, '时间经过不得自动发起额外请求');
   });
 
   test('并发 refresh 共用同一 GET 和 Promise，等待新数据而非返回旧数据', async t => {
@@ -339,19 +309,15 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     assert.equal(f.connection.view().canGenerateDraft, true);
   });
 
-  test('invalidate 立即禁用、通知页面并清除到期计时器，直到重新刷新', async t => {
+  test('显式 invalidate 立即清除旧状态并禁用，直到重新刷新', async t => {
     const f = fixture(t);
-    const lastKnown = await f.connection.refresh();
-    assert.equal(f.timers.size, 1);
+    await f.connection.refresh();
+    assert.equal(f.timers.size, 0);
     const notifications = f.onChange.mock.callCount();
     f.connection.invalidate();
-    assert.equal(f.connection.view().fresh, false);
-    assert.equal(f.connection.view().canGenerateDraft, false);
-    assert.match(f.connection.view().label, /需刷新/);
-    assert.strictEqual(f.connection.data, lastKnown, '保留上次状态用于解释，不保留许可');
+    assertUnknown(f.connection);
     assert.equal(f.onChange.mock.callCount(), notifications + 1);
     assert.equal(f.views.at(-1).canGenerateDraft, false);
-    assert.equal(f.timers.size, 0);
     f.advance(30000);
     assert.equal(f.onChange.mock.callCount(), notifications + 1);
     assert.equal(f.fetch.mock.callCount(), 1);
@@ -359,7 +325,7 @@ describe('AiConnectionStatus 共享类（离线）', { concurrency: false }, () 
     assert.equal(f.connection.view().canGenerateDraft, true);
   });
 
-  test('刷新始终只发无缓存 GET，查看、失鲜和 invalidate 均不 POST 或自动调用', async t => {
+  test('刷新始终只发无缓存 GET，查看和 invalidate 均不 POST 或自动调用', async t => {
     const f = fixture(t);
     for (let index = 0; index < 3; index++) {
       await f.connection.refresh();

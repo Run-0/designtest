@@ -5,6 +5,7 @@
         <n-tab name="report">数据复盘</n-tab>
       </n-tabs>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <n-button id="report-go-diagnose-btn" type="primary" secondary size="small" @click="wb.navigate('diagnose')">去 AI 诊断</n-button>
         <n-button size="small" quaternary @click="wb.navigate('publish')">查看已发布记录</n-button>
         <n-button id="refresh-report" secondary size="small" :disabled="wb.busy.value || wb.reportLoading.value" @click="wb.loadReport()">
           刷新数据
@@ -153,114 +154,7 @@
       </div>
     </div>
 
-    <!-- 4. AI 漏斗复盘诊断与下篇实验选题 -->
-    <div id="ai-diagnose-card" class="ios-card report-card-guard">
-      <div class="ios-header-row" style="margin-bottom:10px;">
-        <div>
-          <h2 style="font-size:15.5px;font-weight:600;margin:0;">AI 漏斗复盘诊断与下篇选题建议</h2>
-          <p class="muted-label" style="margin:4px 0 0;">
-            结合真实曝光、封面点击率、观看时长、互动转化与知识库素材，分析当前卡点并生成 2–3 个可加入计划的测试选题。
-          </p>
-        </div>
-        <ModelSelector id="diagnose-model-selector" :wb="wb" />
-      </div>
-
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <label for="xhs-trend-hint" style="font-size:13px;font-weight:500;">
-          外部热点 / 爆款标题钩子参考（选填）
-        </label>
-        <textarea
-          id="xhs-trend-hint"
-          v-model="trendHint"
-          class="ios-textarea"
-          rows="2"
-          maxlength="1200"
-          placeholder="例如粘贴同类高赞标题句式或热点话题方向（选填，最多 1200 字）；不填则完全基于你自己的历史数据和知识库诊断。"
-          :disabled="wb.busy.value || diagnoseLoading"
-        ></textarea>
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <n-button
-            id="run-ai-diagnose-btn"
-            type="primary"
-            size="small"
-            :disabled="wb.busy.value || diagnoseLoading || !rep?.measuredCount || !aiReady"
-            @click="runAiDiagnosis"
-          >
-            {{ diagnoseLoading ? 'AI 正在复盘诊断…' : '运行 AI 漏斗诊断' }}
-          </n-button>
-          <span v-if="!rep?.measuredCount" class="muted-label">需先导入至少 1 条已发布数据</span>
-          <span v-else-if="!aiReady" id="ai-diagnose-status-hint" class="muted-label" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span>{{ aiDisabledHint }}</span>
-            <n-button id="report-refresh-ai-status" text size="tiny" type="primary" :disabled="wb.busy.value" @click="wb.loadConnectionStatus()">刷新状态</n-button>
-          </span>
-        </div>
-      </div>
-
-      <p v-if="diagnoseError" id="ai-diagnose-error" class="form-error" role="alert" style="margin-top:10px;">{{ diagnoseError }}</p>
-
-      <div v-if="diagnoseResult" id="ai-diagnose-result" style="display:flex;flex-direction:column;gap:12px;margin-top:14px;">
-        <n-alert type="info" :show-icon="true" title="样本与统计边界说明">
-          {{ diagnoseResult.sampleCaveat }}
-        </n-alert>
-
-        <div class="ios-inset-panel" style="gap:6px;">
-          <strong style="font-size:14px;">诊断总评：{{ diagnoseResult.headlineDiagnosis }}</strong>
-          <p v-if="diagnoseResult.trendHookNotes" class="muted-label" style="margin:0;">
-            热点参考改写建议：{{ diagnoseResult.trendHookNotes }}
-          </p>
-        </div>
-
-        <div class="findings-grid">
-          <div v-for="(finding, idx) in diagnoseResult.funnelFindings" :key="idx" class="finding-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
-              <strong style="font-size:13.5px;">{{ finding.stage }}</strong>
-              <n-tag size="tiny" :type="findingTagType(finding.level)" :bordered="false">
-                {{ findingLabel(finding.level) }}
-              </n-tag>
-            </div>
-            <p class="muted-label" style="margin:0;color:#3a3a3c;">{{ finding.message }}</p>
-          </div>
-        </div>
-
-        <div style="display:flex;flex-direction:column;gap:8px;">
-          <h3 style="font-size:14px;font-weight:600;margin:4px 0 0;">下篇测试选题建议（可直接加入「待写选题」）</h3>
-          <div class="topics-grid">
-            <div v-for="(topic, idx) in diagnoseResult.nextTopics" :key="idx" class="topic-card">
-              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
-                <strong style="font-size:14px;line-height:1.4;">{{ topic.title }}</strong>
-                <n-tag size="tiny" :type="topic.needsMaterials ? 'warning' : 'success'" :bordered="false" style="flex-shrink:0;">
-                  {{ topic.needsMaterials ? '建议先补资料' : `关联 ${topic.sourceIds.length} 份资料` }}
-                </n-tag>
-              </div>
-              <p class="muted-label" style="margin:6px 0 4px;color:#1d1d1f;">切入角度：{{ topic.angle }}</p>
-              <p class="muted-label" style="margin:0 0 10px;">试验依据：{{ topic.reason }}（预计 {{ topic.estimatedMinutes }} 分钟）</p>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <n-button
-                  :id="`adopt-diag-topic-${idx}`"
-                  size="tiny"
-                  type="primary"
-                  secondary
-                  :disabled="wb.busy.value || adoptedTopicIndexes.includes(idx)"
-                  @click="adoptDiagnosedTopic(topic, idx)"
-                >
-                  {{ adoptedTopicIndexes.includes(idx) ? '已加入待写选题' : '加入待写选题' }}
-                </n-button>
-                <n-button
-                  v-if="adoptedTopicIndexes.includes(idx)"
-                  size="tiny"
-                  quaternary
-                  @click="wb.navigate('planning')"
-                >
-                  去待写选题查看
-                </n-button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 5. 文件导入预览与手动对齐弹窗 -->
+    <!-- 4. 文件导入预览与手动对齐弹窗 -->
     <n-modal
       v-model:show="importPreviewOpen"
       preset="card"
@@ -374,8 +268,7 @@
 
 <script setup>
 import { ref, computed } from 'vue';
-import { NTabs, NTab, NButton, NSelect, NTag, NModal, NCheckbox, NAlert } from 'naive-ui';
-import ModelSelector from '../components/ModelSelector.vue';
+import { NTabs, NTab, NButton, NSelect, NTag, NModal, NCheckbox } from 'naive-ui';
 import {
   formatDate,
   formatNumber,
@@ -396,23 +289,10 @@ const importPreviewOpen = ref(false);
 const previewSourceKind = ref('xiaohongshu_export');
 const previewRows = ref([]);
 
-// AI 漏斗复盘诊断状态
-const trendHint = ref('');
-const diagnoseLoading = ref(false);
-const diagnoseError = ref('');
-const diagnoseResult = ref(null);
-const adoptedTopicIndexes = ref([]);
-
 const rep = computed(() => props.wb.report.value);
 const totalInteractions = computed(() => {
   const t = rep.value?.totals;
   return t ? t.likes + t.comments + t.saves : 0;
-});
-
-const aiReady = computed(() => Boolean(props.wb.connectionView.value?.canGenerateDraft));
-const aiDisabledHint = computed(() => {
-  const msg = props.wb.connectionView.value?.reason;
-  return msg || '需先在设置中配置可用 AI 模型才可运行复盘诊断。';
 });
 
 const alignableWorkbenchItems = computed(() => {
@@ -626,59 +506,6 @@ function confirmApplyImport() {
     props.wb.showToast(`已导入：对齐更新 ${updates.length} 条，新增外部复盘记录 ${createExternal.length} 条`);
   });
 }
-
-function findingTagType(level) {
-  if (level === 'strength') return 'success';
-  if (level === 'bottleneck') return 'warning';
-  return 'default';
-}
-
-function findingLabel(level) {
-  if (level === 'strength') return '优势环节';
-  if (level === 'bottleneck') return '优化卡点';
-  return '样本/字段缺失';
-}
-
-async function runAiDiagnosis() {
-  if (diagnoseLoading.value || props.wb.busy.value) return;
-  diagnoseError.value = '';
-  diagnoseLoading.value = true;
-  try {
-    const res = await props.wb.request('/api/report/ai-diagnose', {
-      method: 'POST',
-      body: {
-        trendHint: trendHint.value,
-      },
-    });
-    diagnoseResult.value = res;
-    adoptedTopicIndexes.value = [];
-    props.wb.loadConnectionStatus();
-    props.wb.showToast('AI 漏斗复盘诊断已完成');
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'AI 复盘诊断未能完成。';
-    diagnoseError.value = msg;
-    props.wb.showToast(msg, true);
-  } finally {
-    diagnoseLoading.value = false;
-  }
-}
-
-function adoptDiagnosedTopic(topic, idx) {
-  if (props.wb.busy.value || adoptedTopicIndexes.value.includes(idx)) return;
-  props.wb.runAction(diagnoseError, async () => {
-    await props.wb.writeState('/api/plan', 'POST', {
-      items: [{
-        title: topic.title,
-        angle: topic.angle,
-        reason: topic.reason,
-        estimatedMinutes: topic.estimatedMinutes,
-        sourceIds: topic.sourceIds || [],
-      }],
-    });
-    adoptedTopicIndexes.value = [...adoptedTopicIndexes.value, idx];
-    props.wb.showToast(`已将「${topic.title}」加入待写选题`);
-  });
-}
 </script>
 
 <style scoped>
@@ -729,45 +556,6 @@ function adoptDiagnosedTopic(topic, idx) {
   background: rgba(255, 36, 66, 0.05);
 }
 
-.ios-textarea {
-  width: 100%;
-  box-sizing: border-box;
-  border-radius: 9px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  background: #ffffff;
-  padding: 8px 10px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: #1d1d1f;
-  resize: vertical;
-  outline: none;
-  font-family: inherit;
-}
-
-.ios-textarea:focus {
-  border-color: #ff2442;
-}
-
-.findings-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 10px;
-}
-
-.finding-card,
-.topic-card {
-  background: #fafafa;
-  border: 1px solid rgba(0, 0, 0, 0.07);
-  border-radius: 12px;
-  padding: 12px 14px;
-}
-
-.topics-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 12px;
-}
-
 .funnel-table {
   min-width: 780px;
 }
@@ -798,9 +586,7 @@ function adoptDiagnosedTopic(topic, idx) {
 }
 
 @media (max-width: 560px) {
-  .funnel-stat-row,
-  .findings-grid,
-  .topics-grid {
+  .funnel-stat-row {
     grid-template-columns: 1fr;
   }
 }

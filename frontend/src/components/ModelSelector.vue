@@ -14,7 +14,9 @@
   >
     <template #empty>
       <div style="padding:8px 10px;text-align:center;">
-        <p class="muted-label" style="margin:0 0 6px;">尚未配置可用的模型渠道</p>
+        <p class="muted-label" style="margin:0 0 6px;">
+          {{ hasReadyProvider ? '当前未勾选可见模型，请在设置勾选或直接输入模型 ID' : '尚未配置可用的模型渠道' }}
+        </p>
         <n-button size="tiny" type="primary" secondary @click="wb.openSettings('ai')">去设置配置渠道</n-button>
       </div>
     </template>
@@ -67,9 +69,12 @@ const placeholderText = computed(() => (hasReadyProvider.value ? '选择或输�
 
 const groupedOptions = computed(() => {
   return readyProviders.value.map(p => {
-    const models = Array.isArray(p.models) ? p.models : [];
+    const models = Array.isArray(p.visibleModels)
+      ? p.visibleModels
+      : (Array.isArray(p.selectedModels) ? p.selectedModels : (Array.isArray(p.models) ? p.models : []));
     const currentInThis = p.id === activeProviderId.value ? props.wb.connectionData.value?.model : null;
-    const merged = currentInThis && !models.includes(currentInThis) ? [currentInThis, ...models] : models;
+    const allowFallbackCurrent = !Array.isArray(p.selectedModels) && currentInThis && !models.includes(currentInThis);
+    const merged = allowFallbackCurrent ? [currentInThis, ...models] : models;
     return {
       type: 'group',
       label: p.name,
@@ -79,7 +84,7 @@ const groupedOptions = computed(() => {
         value: `${p.id}::${m}`,
       })),
     };
-  });
+  }).filter(group => group.children.length > 0);
 });
 
 async function onSelectModel(rawValue) {

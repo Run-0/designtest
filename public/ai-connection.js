@@ -1,4 +1,4 @@
-// Shared read-only AI status, 30-second freshness and local daily usage guard display for workbench and connect page.
+// Shared read-only AI status and local daily usage guard display for workbench and connect page.
 export class AiConnectionStatus {
   constructor(onChange, { getHeaders = null, onUnauthorized = null } = {}) {
     this.onChange = onChange;
@@ -8,8 +8,6 @@ export class AiConnectionStatus {
     this.loading = false;
     this.pending = null;
     this.error = 'AI 状态尚未确认，请刷新。';
-    this.freshUntil = 0;
-    this.timer = null;
   }
 
   static labels = {
@@ -41,17 +39,13 @@ export class AiConnectionStatus {
   view() {
     const data = this.data;
     const availability = data?.availability;
-    const now = performance.now();
-    const fresh = Boolean(data && !this.loading && now < this.freshUntil);
+    const fresh = Boolean(data && !this.loading);
     const canGenerateDraft = fresh && data.configured === true && availability.canGenerateDraft === true;
     let label = availability ? AiConnectionStatus.labels[availability.code] : 'AI状态未知 · 已禁用';
     let reason = availability?.message || this.error;
     if (this.loading) {
       label = 'AI状态读取中 · 已禁用';
       reason = '正在只读检查本机护栏状态，不调用外部模型。';
-    } else if (data && !fresh) {
-      label = 'AI状态需刷新 · 已暂停起草';
-      reason = '状态超过 30 秒或页面已离开，不能据此调用。上次检查：' + availability.message;
     }
     return {
       fresh,
@@ -62,32 +56,21 @@ export class AiConnectionStatus {
         ? '本机检查：' + AiConnectionStatus.time(availability.checkedAt) + '（北京时间 00:00 自动重置今日限额）'
         : '尚未检查 AI 护栏状态。',
       usageSummary: data?.usageSummary || null,
+      code: availability?.code || 'unknown',
+      lockInfo: availability?.lockInfo || null,
     };
   }
 
   invalidate() {
-    this.freshUntil = 0;
-    window.clearTimeout(this.timer);
+    this.data = null;
+    this.error = 'AI 状态尚未确认，请刷新。';
     this.onChange();
-  }
-
-  scheduleExpiry() {
-    window.clearTimeout(this.timer);
-    const now = performance.now();
-    if (!this.data || now >= this.freshUntil) return;
-    this.timer = window.setTimeout(() => {
-      this.onChange();
-      this.scheduleExpiry();
-    }, Math.max(1, Math.ceil(this.freshUntil - now)));
   }
 
   refresh() {
     if (this.pending) return this.pending;
     this.loading = true;
-    this.freshUntil = 0;
-    window.clearTimeout(this.timer);
     this.onChange();
-    const startedAt = performance.now();
     this.pending = (async () => {
       try {
         const doFetch = () => fetch('/api/connection/status', {
@@ -132,11 +115,9 @@ export class AiConnectionStatus {
         }
         this.data = data;
         this.error = '';
-        this.freshUntil = startedAt + 30000;
         return data;
       } catch (error) {
         this.data = null;
-        this.freshUntil = 0;
         this.error = error?.name === 'TimeoutError'
           ? '读取 AI 状态超时，请点击刷新重试。'
           : error instanceof TypeError || error instanceof SyntaxError
@@ -147,7 +128,6 @@ export class AiConnectionStatus {
         this.loading = false;
         this.pending = null;
         this.onChange();
-        this.scheduleExpiry();
       }
     })();
     return this.pending;

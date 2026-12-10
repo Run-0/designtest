@@ -12,7 +12,7 @@ import {
   DEFAULT_DAILY_LIMIT_CNY,
   buildPresetProvidersList,
 } from './ai-client.mjs';
-import { generateAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources, diagnosePerformanceWithAi } from './ai-workflow.mjs';
+import { generateAiDraft, refineAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources, diagnosePerformanceWithAi } from './ai-workflow.mjs';
 import { extractDocumentSource } from './document-importer.mjs';
 import { extractMetricsFromInput, matchImportedMetricRows } from './metrics-importer.mjs';
 import { createJsonStore } from './store.mjs';
@@ -208,7 +208,16 @@ export function createApp({
         authenticateRequest: () => ({ userId: 1, role: 'admin', email: 'local@workbench.invalid', displayName: '本地用户', authMode: 'local' }),
       };
 
-  const aiOperations = new Set();
+  const activeServerTasks = new Map();
+
+  async function runTrackedAiTask(userId, meta, fn) {
+    activeServerTasks.set(userId, { ...meta, startedAt: new Date().toISOString() });
+    try {
+      return await fn();
+    } finally {
+      activeServerTasks.delete(userId);
+    }
+  }
 
   const connectionStatus = (userId = 1) => {
     const scopedAi = ai?.forUser ? ai.forUser(userId) : ai;
@@ -225,6 +234,7 @@ export function createApp({
         mode: 'daily_guard',
         dayKey,
         dailyLimitCny: DEFAULT_DAILY_LIMIT_CNY,
+        lastDailyLimitCny: DEFAULT_DAILY_LIMIT_CNY,
         todaySpentCny: 0,
         todayRemainingCny: DEFAULT_DAILY_LIMIT_CNY,
         todayAttempts: 0,
@@ -247,11 +257,21 @@ export function createApp({
       usageSummary,
       availability: describeAiAvailability({ configured: false, usageSummary }),
     };
-    if (aiOperations.has(userId) && result.availability.canGenerateDraft) {
+    const runningTask = activeServerTasks.get(userId);
+    if (runningTask && (result.availability.canGenerateDraft || result.availability.code === 'request_locked')) {
+      const lockInfo = {
+        kind: 'active',
+        task: runningTask.task,
+        page: runningTask.page,
+        taskLabel: runningTask.taskLabel,
+        startedAt: runningTask.startedAt,
+        canClear: false,
+      };
       result.availability = describeAiAvailability({
         configured: result.configured,
         usageSummary: result.usageSummary ?? usageSummary,
         locked: true,
+        lockInfo,
       });
     }
     return result;
@@ -395,6 +415,26 @@ export function createApp({
             return json(res, 200, { supported: true, checked: false, message });
           }
         }
+        if (req.method === 'GET' && url.pathname === '/api/connection/logs') {
+          const rawLimit = url.searchParams.get('limit');
+          const parsedLimit = rawLimit === null ? 50 : Number(rawLimit);
+          if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+            throw new InputError('运行记录数量须为 1 到 100 的整数。');
+          }
+          const rawStatus = url.searchParams.get('status') || 'all';
+          if (!['all', 'success', 'failed', 'pending'].includes(rawStatus)) {
+            throw new InputError('运行记录筛选状态无效。');
+          }
+          if (scopedAi?.listUsageLogs) {
+            return json(res, 200, scopedAi.listUsageLogs({ limit: parsedLimit, status: rawStatus }));
+          }
+          const dayKey = beijingDayKey(Date.now());
+          const summary = activeStore.usageStore ? activeStore.usageStore.getAiUsageSummary(dayKey, userId) : connectionStatus(userId).usageSummary;
+          const logs = activeStore.usageStore?.listAiUsageLogs
+            ? activeStore.usageStore.listAiUsageLogs({ userId, limit: parsedLimit, status: rawStatus })
+            : [];
+          return json(res, 200, { summary, logs });
+        }
         if (req.method === 'GET' && url.pathname === '/api/export') {
           return json(res, 200, activeStore.load(userId), {
             'Content-Disposition': `attachment; filename="solo-workspace-${new Date().toISOString().slice(0, 10)}.json"`,
@@ -410,7 +450,7 @@ export function createApp({
           if (!scopedAi?.saveProvider) throw new InputError('当前服务未启用多渠道配置。');
           const input = await bodyOf(req);
           if (!input || typeof input !== 'object' || Array.isArray(input)
-            || Object.keys(input).some(k => !['id', 'name', 'baseUrl', 'apiKey', 'custom', 'noKeyNeeded', 'syncModels', 'activate'].includes(k))) {
+            || Object.keys(input).some(k => !['id', 'name', 'baseUrl', 'apiKey', 'custom', 'noKeyNeeded', 'syncModels', 'activate', 'selectedModels', 'models'].includes(k))) {
             throw new InputError('供应商渠道配置参数无效。');
           }
           return json(res, 200, await scopedAi.saveProvider(input));
@@ -459,6 +499,17 @@ export function createApp({
           }
           throw new InputError('当前存储模式未开启每日用量护栏配置。');
         }
+        if (req.method === 'POST' && url.pathname === '/api/connection/unlock') {
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length > 0) {
+            throw new InputError('解锁参数无效。');
+          }
+          if (activeServerTasks.has(userId)) {
+            throw new InputError('后台仍有 AI 任务正在运行，请稍候完成，不能强制解除保护锁。', 409);
+          }
+          if (scopedAi?.clearStaleLock) return json(res, 200, scopedAi.clearStaleLock());
+          return json(res, 200, connectionStatus(userId));
+        }
         if (req.method === 'POST' && url.pathname === '/api/plan/evaluate-idea') {
           const input = await bodyOf(req);
           if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('请求格式错误。');
@@ -466,11 +517,10 @@ export function createApp({
           const availability = connectionStatus(userId).availability;
           if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
           const stateSnapshot = activeStore.load(userId);
-          aiOperations.add(userId);
-          try {
+          return await runTrackedAiTask(userId, { task: 'evaluate', page: 'idea', taskLabel: '评估新想法' }, async () => {
             const result = await evaluateInspiration(scopedAi, stateSnapshot, { idea: input.idea });
             return json(res, 200, result);
-          } finally { aiOperations.delete(userId); }
+          });
         }
         if (req.method === 'POST' && url.pathname === '/api/sources/import-file') {
           const input = await bodyOf(req, 3 * 1024 * 1024);
@@ -508,26 +558,33 @@ export function createApp({
         if (req.method === 'POST' && url.pathname === '/api/report/ai-diagnose') {
           const input = await bodyOf(req);
           if (!input || typeof input !== 'object' || Array.isArray(input)
-            || Object.keys(input).some(k => !['trendHint', 'focus'].includes(k))) {
-            throw new InputError('AI 复盘诊断请求参数无效。');
+            || Object.keys(input).some(k => !['question', 'trendHint', 'focus'].includes(k))) {
+            throw new InputError('AI 诊断请求参数无效。');
           }
           const stateSnapshot = activeStore.load(userId);
           if (report(stateSnapshot).measuredCount < 1) {
-            throw new InputError('请先导入小红书数据或手动录入至少 1 条已发布表现数据，再发起 AI 复盘诊断（本次未调用模型也未扣费）。');
+            throw new InputError('请先在「数据复盘」导入至少 1 条已发布数据，再发起 AI 诊断（本次未调用模型也未扣费）。');
           }
           if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
           const availability = connectionStatus(userId).availability;
           if (!availability.canGenerateDraft) {
             throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
           }
-          aiOperations.add(userId);
-          try {
+          return await runTrackedAiTask(userId, { task: 'diagnose', page: 'diagnose', taskLabel: 'AI 诊断' }, async () => {
             const diagnosis = await diagnosePerformanceWithAi(scopedAi, stateSnapshot, {
+              question: input.question ?? '',
               trendHint: input.trendHint ?? '',
               focus: input.focus ?? '',
             });
-            return json(res, 200, diagnosis);
-          } finally { aiOperations.delete(userId); }
+            const latestState = activeStore.load(userId);
+            const updated = mutate(latestState, 'POST', '/api/report/diagnoses', diagnosis, activeStore.limits);
+            activeStore.save(updated, userId);
+            return json(res, 200, {
+              ...diagnosis,
+              savedRecord: updated.diagnoses[0],
+              state: updated,
+            });
+          });
         }
         if (req.method === 'POST' && url.pathname === '/api/plan/ai-suggest') {
           const input = await bodyOf(req);
@@ -550,8 +607,7 @@ export function createApp({
           if (budget.remainingMinutes < 20) {
             throw new InputError(`当前本周时间预算仅剩约 ${budget.remainingMinutes} 分钟，不足以规划新内容（每篇至少需 20 分钟）。请先完成已有任务或调整每周时间。`, 400);
           }
-          aiOperations.add(userId);
-          try {
+          return await runTrackedAiTask(userId, { task: 'plan', page: 'planning', taskLabel: '生成选题建议' }, async () => {
             const result = await generateAiPlan(scopedAi, stateSnapshot, { remainingMinutes: budget.remainingMinutes, count, focus });
             return json(res, 200, {
               candidates: result.candidates,
@@ -561,7 +617,7 @@ export function createApp({
               overlapReport: result.overlapReport ?? { sourceOverlaps: [], coveredAvoided: [], hasDuplicateCandidates: false },
               budget,
             });
-          } finally { aiOperations.delete(userId); }
+          });
         }
         const aiMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/ai-draft$/);
         if (req.method === 'POST' && aiMatch) {
@@ -575,15 +631,19 @@ export function createApp({
           const originalRevision = item.revision;
           const originalSources = JSON.stringify(beforeState.sources);
           const originalProfile = JSON.stringify(beforeState.profile);
-          aiOperations.add(userId);
-          try {
+          return await runTrackedAiTask(userId, { task: 'draft', page: 'studio', taskLabel: 'AI 资料起草' }, async () => {
             const result = await generateAiDraft(scopedAi, structuredClone(beforeState), structuredClone(item));
             const latestState = activeStore.load(userId);
             const current = latestState.items.find(entry => entry.id === item.id);
             if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(latestState.sources) !== originalSources || JSON.stringify(latestState.profile) !== originalProfile) {
               throw new InputError('生成期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。', 409);
             }
-            const updated = mutate(latestState, 'PATCH', `/api/items/${item.id}`, { title: result.title, body: result.body }, activeStore.limits);
+            const updated = mutate(latestState, 'PATCH', `/api/items/${item.id}`, {
+              title: result.title,
+              body: result.body,
+              versionSource: 'ai-draft',
+              versionNote: 'AI 重新起草前自动保留',
+            }, activeStore.limits);
             const generated = updated.items.find(entry => entry.id === item.id);
             generated.sourceIds = result.sourceIds;
             generated.ai = result.ai;
@@ -592,7 +652,57 @@ export function createApp({
             updated.events = updated.events.slice(0, activeStore.limits.maxEvents);
             activeStore.save(updated, userId);
             return json(res, 200, updated);
-          } finally { aiOperations.delete(userId); }
+          });
+        }
+        const refineMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/ai-refine$/);
+        if (req.method === 'POST' && refineMatch) {
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input)
+            || Object.keys(input).some(k => !['instruction', 'expectedRevision'].includes(k))) {
+            throw new InputError('AI 微调请求参数无效。');
+          }
+          if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
+          const availability = connectionStatus(userId).availability;
+          if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
+          const beforeState = activeStore.load(userId);
+          const item = beforeState.items.find(entry => entry.id === refineMatch[1]);
+          if (!item) throw new InputError('内容不存在。', 404);
+          if (item.status === 'published') throw new InputError('已发布内容不可微调，请保留发布时版本。');
+          if (!String(item.body || '').trim()) throw new InputError('当前正文为空，请先写一点内容或 AI 起草后再微调。');
+          if (input.expectedRevision !== undefined) {
+            if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) throw new InputError('版本号无效。');
+            if (input.expectedRevision !== item.revision) {
+              throw new InputError(`这条内容已在其他页面被修改（当前第 ${item.revision} 版），请先刷新再发起微调。`, 409);
+            }
+          }
+          const originalRevision = item.revision;
+          const originalSources = JSON.stringify(beforeState.sources);
+          const originalProfile = JSON.stringify(beforeState.profile);
+          return await runTrackedAiTask(userId, { task: 'refine', page: 'studio', taskLabel: 'AI 局部微调' }, async () => {
+            const result = await refineAiDraft(scopedAi, structuredClone(beforeState), structuredClone(item), { instruction: input.instruction });
+            const latestState = activeStore.load(userId);
+            const current = latestState.items.find(entry => entry.id === item.id);
+            if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(latestState.sources) !== originalSources || JSON.stringify(latestState.profile) !== originalProfile) {
+              throw new InputError('微调期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。', 409);
+            }
+            const cleanInst = String(input.instruction || '').trim().slice(0, 36);
+            const updated = mutate(latestState, 'PATCH', `/api/items/${item.id}`, {
+              title: result.title,
+              body: result.body,
+              versionSource: 'ai-refine',
+              versionNote: `微调前（指令：${cleanInst}）`,
+            }, activeStore.limits);
+            const aiStatus = connectionStatus(userId);
+            updated.events.unshift({
+              id: randomUUID(),
+              type: 'ai-refine',
+              message: `「${result.title}」已按指令完成 AI 局部微调（${aiStatus.providerName || aiStatus.provider} · ${aiStatus.model}）：${result.changeSummary}`,
+              createdAt: new Date().toISOString(),
+            });
+            updated.events = updated.events.slice(0, activeStore.limits.maxEvents);
+            activeStore.save(updated, userId);
+            return json(res, 200, { state: updated, changeSummary: result.changeSummary });
+          });
         }
         const reviewMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/review$/);
         if (req.method === 'POST' && reviewMatch) {
@@ -631,8 +741,7 @@ export function createApp({
           const originalRevision = item.revision;
           const originalSources = JSON.stringify(currentState.sources);
           const originalProfile = JSON.stringify(currentState.profile);
-          aiOperations.add(userId);
-          try {
+          return await runTrackedAiTask(userId, { task: 'verify', page: 'studio', taskLabel: 'AI 对照核查' }, async () => {
             const verifyResult = await verifyDraftAgainstSources(scopedAi, structuredClone(currentState), structuredClone(item));
             const latestState = activeStore.load(userId);
             const current = latestState.items.find(entry => entry.id === item.id);
@@ -666,7 +775,7 @@ export function createApp({
             }
             activeStore.save(updated, userId);
             return json(res, 200, updated);
-          } finally { aiOperations.delete(userId); }
+          });
         }
         if (['POST', 'PATCH', 'DELETE'].includes(req.method)) {
           const input = await bodyOf(req);

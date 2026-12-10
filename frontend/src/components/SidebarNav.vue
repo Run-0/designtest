@@ -105,6 +105,16 @@
           >
             <span class="nav-label">数据复盘</span>
           </button>
+          <button
+            class="nav-link"
+            :class="{ active: activePage === 'diagnose' }"
+            :aria-current="activePage === 'diagnose' ? 'page' : undefined"
+            data-page="diagnose"
+            type="button"
+            @click="$emit('navigate', 'diagnose')"
+          >
+            <span class="nav-label">AI 诊断</span>
+          </button>
         </div>
       </div>
     </nav>
@@ -134,6 +144,6 @@ const publishCollapsed = ref(false);
 
 watch(() => props.activePage, page => {
   if (page === 'planning' || page === 'idea') planCollapsed.value = false;
-  if (page === 'publish' || page === 'report') publishCollapsed.value = false;
+  if (page === 'publish' || page === 'report' || page === 'diagnose') publishCollapsed.value = false;
 });
 </script>

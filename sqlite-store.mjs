@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS user_providers (
   base_url TEXT NOT NULL,
   key_link TEXT NOT NULL DEFAULT '',
   models_json TEXT NOT NULL DEFAULT '[]',
+  selected_models_json TEXT,
   encrypted_api_key TEXT,
   key_hint TEXT NOT NULL DEFAULT '',
   verified_at TEXT,
@@ -110,6 +111,7 @@ CREATE TABLE IF NOT EXISTS items (
   revision INTEGER NOT NULL,
   review_json TEXT,
   ai_json TEXT,
+  versions_json TEXT,
   published_url TEXT,
   published_at TEXT,
   published_title TEXT,
@@ -145,6 +147,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS ai_guard_settings (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   daily_limit_cny REAL,
+  last_daily_limit_cny REAL,
   timezone TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -163,6 +166,7 @@ CREATE TABLE IF NOT EXISTS ai_usage_logs (
   estimated_cny REAL NOT NULL DEFAULT 0,
   error_message TEXT,
   response_shape_json TEXT,
+  task_label TEXT,
   created_at TEXT NOT NULL,
   completed_at TEXT,
   UNIQUE (user_id, id)
@@ -221,9 +225,9 @@ function ensureLocalPlaceholderUserTx(db, nowIso) {
 
 function ensureUserAiGuardTx(db, userId, nowIso) {
   db.prepare(`
-    INSERT OR IGNORE INTO ai_guard_settings (user_id, daily_limit_cny, timezone, updated_at)
-    VALUES (?, ?, ?, ?)
-  `).run(userId, DEFAULT_DAILY_LIMIT_CNY, DEFAULT_TIMEZONE, nowIso);
+    INSERT OR IGNORE INTO ai_guard_settings (user_id, daily_limit_cny, last_daily_limit_cny, timezone, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(userId, DEFAULT_DAILY_LIMIT_CNY, DEFAULT_DAILY_LIMIT_CNY, DEFAULT_TIMEZONE, nowIso);
 }
 
 function writeFullStateTx(db, state, userId = 1) {
@@ -258,6 +262,11 @@ function writeFullStateTx(db, state, userId = 1) {
   `);
   upsertUserMeta.run(userId, 'app_schema_version', String(state.schemaVersion));
   upsertUserMeta.run(userId, 'mode', state.mode);
+  const deleteUserMeta = db.prepare('DELETE FROM user_meta WHERE user_id = ? AND key = ?');
+  if (state.playbook !== undefined) upsertUserMeta.run(userId, 'playbook_json', JSON.stringify(state.playbook));
+  else deleteUserMeta.run(userId, 'playbook_json');
+  if (state.diagnoses !== undefined) upsertUserMeta.run(userId, 'diagnoses_json', JSON.stringify(state.diagnoses));
+  else deleteUserMeta.run(userId, 'diagnoses_json');
 
   const upsertSource = db.prepare(`
     INSERT INTO sources (user_id, id, title, content, url, source_type, kind, created_at)
@@ -277,8 +286,8 @@ function writeFullStateTx(db, state, userId = 1) {
   const upsertItem = db.prepare(`
     INSERT INTO items (
       user_id, id, title, angle, reason, estimated_minutes, status, body, revision,
-      review_json, ai_json, published_url, published_at, published_title, metrics_json, external_record, note_format, archived, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      review_json, ai_json, versions_json, published_url, published_at, published_title, metrics_json, external_record, note_format, archived, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, id) DO UPDATE SET
       title = excluded.title,
       angle = excluded.angle,
@@ -289,6 +298,7 @@ function writeFullStateTx(db, state, userId = 1) {
       revision = excluded.revision,
       review_json = excluded.review_json,
       ai_json = excluded.ai_json,
+      versions_json = excluded.versions_json,
       published_url = excluded.published_url,
       published_at = excluded.published_at,
       published_title = excluded.published_title,
@@ -315,6 +325,7 @@ function writeFullStateTx(db, state, userId = 1) {
       item.revision,
       item.review === null ? null : JSON.stringify(item.review),
       item.ai === undefined || item.ai === null ? null : JSON.stringify(item.ai),
+      Array.isArray(item.versions) && item.versions.length ? JSON.stringify(item.versions) : null,
       item.publishedUrl,
       item.publishedAt,
       item.publishedTitle ?? null,
@@ -404,6 +415,10 @@ function readFullState(db, userId = 1) {
     if (r.ai_json !== null && r.ai_json !== undefined) {
       item.ai = parseJsonColumn(r.ai_json, undefined);
     }
+    if (r.versions_json !== null && r.versions_json !== undefined) {
+      const parsedVersions = parseJsonColumn(r.versions_json, []);
+      if (Array.isArray(parsedVersions) && parsedVersions.length) item.versions = parsedVersions;
+    }
     return item;
   });
 
@@ -430,6 +445,8 @@ function readFullState(db, userId = 1) {
     },
     sources,
     items,
+    ...(meta.playbook_json !== undefined ? { playbook: parseJsonColumn(meta.playbook_json, []) } : {}),
+    ...(meta.diagnoses_json !== undefined ? { diagnoses: parseJsonColumn(meta.diagnoses_json, []) } : {}),
     events,
   };
 }
@@ -564,8 +581,8 @@ function upgradeV1ToV2(instance, dbFile) {
 
       if (existingTables.has('ai_guard_settings')) {
         instance.exec(`
-          INSERT OR IGNORE INTO ai_guard_settings (user_id, daily_limit_cny, timezone, updated_at)
-          SELECT 1, daily_limit_cny, timezone, updated_at FROM ai_guard_settings_v1_old LIMIT 1;
+          INSERT OR IGNORE INTO ai_guard_settings (user_id, daily_limit_cny, last_daily_limit_cny, timezone, updated_at)
+          SELECT 1, daily_limit_cny, daily_limit_cny, timezone, updated_at FROM ai_guard_settings_v1_old LIMIT 1;
         `);
       }
       ensureUserAiGuardTx(instance, 1, nowIso);
@@ -668,6 +685,22 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
         if (!itemCols.has('published_title')) {
           instance.exec('ALTER TABLE items ADD COLUMN published_title TEXT');
         }
+        if (!itemCols.has('versions_json')) {
+          instance.exec('ALTER TABLE items ADD COLUMN versions_json TEXT');
+        }
+        const providerCols = new Set(instance.prepare('PRAGMA table_info(user_providers)').all().map(c => c.name));
+        if (!providerCols.has('selected_models_json')) {
+          instance.exec('ALTER TABLE user_providers ADD COLUMN selected_models_json TEXT');
+        }
+        const guardCols = new Set(instance.prepare('PRAGMA table_info(ai_guard_settings)').all().map(c => c.name));
+        if (!guardCols.has('last_daily_limit_cny')) {
+          instance.exec('ALTER TABLE ai_guard_settings ADD COLUMN last_daily_limit_cny REAL');
+          instance.exec('UPDATE ai_guard_settings SET last_daily_limit_cny = daily_limit_cny WHERE daily_limit_cny IS NOT NULL');
+        }
+        const usageLogCols = new Set(instance.prepare('PRAGMA table_info(ai_usage_logs)').all().map(c => c.name));
+        if (!usageLogCols.has('task_label')) {
+          instance.exec('ALTER TABLE ai_usage_logs ADD COLUMN task_label TEXT');
+        }
         instance.exec(INDEXES_V2_SQL);
         ensureLocalPlaceholderUserTx(instance, nowIso);
         ensureUserAiGuardTx(instance, 1, nowIso);
@@ -734,10 +767,13 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
 
   function getAiGuardSettings(userId = 1) {
     const conn = ensureOpen();
-    const row = conn.prepare('SELECT daily_limit_cny, timezone, updated_at FROM ai_guard_settings WHERE user_id = ?').get(userId);
+    const row = conn.prepare('SELECT daily_limit_cny, last_daily_limit_cny, timezone, updated_at FROM ai_guard_settings WHERE user_id = ?').get(userId);
     if (!row) throw new Error('用量护栏配置读取失败。');
+    const dailyLimitCny = typeof row.daily_limit_cny === 'number' && Number.isFinite(row.daily_limit_cny) ? row.daily_limit_cny : null;
+    const rawLast = typeof row.last_daily_limit_cny === 'number' && Number.isFinite(row.last_daily_limit_cny) ? row.last_daily_limit_cny : null;
     return {
-      dailyLimitCny: typeof row.daily_limit_cny === 'number' && Number.isFinite(row.daily_limit_cny) ? row.daily_limit_cny : null,
+      dailyLimitCny,
+      lastDailyLimitCny: rawLast ?? dailyLimitCny,
       timezone: row.timezone || DEFAULT_TIMEZONE,
       updatedAt: row.updated_at,
     };
@@ -750,10 +786,18 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
     }
     const rounded = normalized === null ? null : Math.round(normalized * 100) / 100;
     const conn = ensureOpen();
+    const nowIso = new Date().toISOString();
     runInTransaction(conn, () => {
-      conn.prepare(`
-        UPDATE ai_guard_settings SET daily_limit_cny = ?, updated_at = ? WHERE user_id = ?
-      `).run(rounded, new Date().toISOString(), userId);
+      ensureUserAiGuardTx(conn, userId, nowIso);
+      if (rounded !== null) {
+        conn.prepare(`
+          UPDATE ai_guard_settings SET daily_limit_cny = ?, last_daily_limit_cny = ?, updated_at = ? WHERE user_id = ?
+        `).run(rounded, rounded, nowIso, userId);
+      } else {
+        conn.prepare(`
+          UPDATE ai_guard_settings SET daily_limit_cny = NULL, updated_at = ? WHERE user_id = ?
+        `).run(nowIso, userId);
+      }
     });
     return getAiGuardSettings(userId);
   }
@@ -783,6 +827,7 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
       mode: 'daily_guard',
       dayKey,
       dailyLimitCny,
+      lastDailyLimitCny: settings.lastDailyLimitCny ?? dailyLimitCny,
       todaySpentCny,
       todayRemainingCny: dailyLimitCny === null ? null : Math.max(0, roundCost(dailyLimitCny - todaySpentCny)),
       todayAttempts: Number(today?.attempts || 0),
@@ -794,13 +839,26 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
     };
   }
 
-  function recordAiUsageStart({ userId = 1, id, dayKey, provider, model, createdAt }) {
+  function inferTaskLabel(explicitLabel, shape) {
+    if (typeof explicitLabel === 'string' && explicitLabel.trim()) return explicitLabel.trim();
+    const preview = typeof shape?.contentPreview === 'string' ? shape.contentPreview : '';
+    if (/"status"\s*:\s*"diagnosed"/.test(preview)) return 'AI 诊断';
+    if (/"status"\s*:\s*"refined"/.test(preview)) return 'AI 局部微调';
+    if (/"status"\s*:\s*"draft"/.test(preview)) return 'AI 资料起草';
+    if (/"status"\s*:\s*"plan"/.test(preview)) return '选题规划';
+    if (/"verdict"\s*:/.test(preview)) return 'AI 对照核查';
+    if (/"fit"\s*:/.test(preview)) return '评估新想法';
+    if (/"queries"\s*:/.test(preview)) return '资料检索词';
+    return 'AI 调用';
+  }
+
+  function recordAiUsageStart({ userId = 1, id, dayKey, provider, model, taskLabel = null, createdAt }) {
     const conn = ensureOpen();
     runInTransaction(conn, () => {
       conn.prepare(`
-        INSERT INTO ai_usage_logs (user_id, id, day_key, provider, model, status, created_at)
-        VALUES (?, ?, ?, ?, ?, 'pending', ?)
-      `).run(userId, id, dayKey, provider, model, createdAt);
+        INSERT INTO ai_usage_logs (user_id, id, day_key, provider, model, status, task_label, created_at)
+        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+      `).run(userId, id, dayKey, provider, model, taskLabel || null, createdAt);
     });
   }
 
@@ -835,6 +893,50 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
         userId,
         id,
       );
+    });
+  }
+
+  function listAiUsageLogs({ userId = 1, limit = 50, status = 'all' } = {}) {
+    const conn = ensureOpen();
+    const safeLimit = Math.min(100, Math.max(1, Number.isSafeInteger(limit) ? limit : 50));
+    const filterStatus = ['success', 'failed', 'pending'].includes(status) ? status : null;
+    const rows = filterStatus
+      ? conn.prepare(`
+          SELECT id, day_key, provider, model, status, prompt_tokens, completion_tokens, total_tokens,
+                 estimated_cny, error_message, response_shape_json, task_label, created_at, completed_at
+          FROM ai_usage_logs
+          WHERE user_id = ? AND status = ?
+          ORDER BY seq DESC LIMIT ?
+        `).all(userId, filterStatus, safeLimit)
+      : conn.prepare(`
+          SELECT id, day_key, provider, model, status, prompt_tokens, completion_tokens, total_tokens,
+                 estimated_cny, error_message, response_shape_json, task_label, created_at, completed_at
+          FROM ai_usage_logs
+          WHERE user_id = ?
+          ORDER BY seq DESC LIMIT ?
+        `).all(userId, safeLimit);
+    return rows.map(r => {
+      const responseShape = parseJsonColumn(r.response_shape_json, null);
+      const startMs = Date.parse(r.created_at);
+      const endMs = r.completed_at ? Date.parse(r.completed_at) : NaN;
+      const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs ? endMs - startMs : null;
+      return {
+        id: r.id,
+        dayKey: r.day_key,
+        provider: r.provider,
+        model: r.model,
+        status: r.status,
+        taskLabel: inferTaskLabel(r.task_label, responseShape),
+        promptTokens: Number(r.prompt_tokens || 0),
+        completionTokens: Number(r.completion_tokens || 0),
+        totalTokens: Number(r.total_tokens || 0),
+        estimatedCny: Number(r.estimated_cny || 0),
+        errorMessage: r.error_message || null,
+        responseShape,
+        createdAt: r.created_at,
+        completedAt: r.completed_at || null,
+        durationMs,
+      };
     });
   }
 
@@ -1080,6 +1182,9 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
           baseUrl: r.base_url,
           keyLink: r.key_link,
           models: parseJsonColumn(r.models_json, []),
+          selectedModels: r.selected_models_json === null || r.selected_models_json === undefined
+            ? null
+            : parseJsonColumn(r.selected_models_json, []),
           encryptedKey: r.encrypted_api_key || null,
           keyHint: r.key_hint || '',
           verifiedAt: r.verified_at || null,
@@ -1090,12 +1195,13 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
     saveUserProviderStateTx(userId = 1, { activeProviderId, activeModel, entry }) {
       const conn = ensureOpen();
       const nowIso = new Date().toISOString();
+      const serializedSelected = Array.isArray(entry.selectedModels) ? JSON.stringify(entry.selectedModels) : null;
       runInTransaction(conn, () => {
         conn.prepare(`
           INSERT INTO user_providers (
-            user_id, id, name, custom, no_key_needed, base_url, key_link, models_json,
+            user_id, id, name, custom, no_key_needed, base_url, key_link, models_json, selected_models_json,
             encrypted_api_key, key_hint, verified_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(user_id, id) DO UPDATE SET
             name = excluded.name,
             custom = excluded.custom,
@@ -1103,6 +1209,7 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
             base_url = excluded.base_url,
             key_link = excluded.key_link,
             models_json = excluded.models_json,
+            selected_models_json = excluded.selected_models_json,
             encrypted_api_key = excluded.encrypted_api_key,
             key_hint = excluded.key_hint,
             verified_at = excluded.verified_at,
@@ -1116,6 +1223,7 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
           entry.baseUrl,
           entry.keyLink || '',
           JSON.stringify(entry.models || []),
+          serializedSelected,
           entry.encryptedKey || null,
           entry.keyHint || '',
           entry.verifiedAt || null,
@@ -1126,14 +1234,20 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
         if (activeModel) upsertMeta.run(userId, 'active_model', activeModel);
       });
     },
-    setUserActiveModel(userId = 1, { activeProviderId, activeModel, models = null, providerId = null }) {
+    setUserActiveModel(userId = 1, { activeProviderId, activeModel, models = null, selectedModels = undefined, providerId = null }) {
       const conn = ensureOpen();
       const nowIso = new Date().toISOString();
       runInTransaction(conn, () => {
         if (providerId && Array.isArray(models)) {
-          conn.prepare(`
-            UPDATE user_providers SET models_json = ?, updated_at = ? WHERE user_id = ? AND id = ?
-          `).run(JSON.stringify(models), nowIso, userId, providerId);
+          if (selectedModels !== undefined) {
+            conn.prepare(`
+              UPDATE user_providers SET models_json = ?, selected_models_json = ?, updated_at = ? WHERE user_id = ? AND id = ?
+            `).run(JSON.stringify(models), Array.isArray(selectedModels) ? JSON.stringify(selectedModels) : null, nowIso, userId, providerId);
+          } else {
+            conn.prepare(`
+              UPDATE user_providers SET models_json = ?, updated_at = ? WHERE user_id = ? AND id = ?
+            `).run(JSON.stringify(models), nowIso, userId, providerId);
+          }
         }
         const upsertMeta = conn.prepare('INSERT OR REPLACE INTO user_meta (user_id, key, value) VALUES (?, ?, ?)');
         if (activeProviderId) upsertMeta.run(userId, 'active_provider_id', activeProviderId);
@@ -1156,9 +1270,9 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
         conn.prepare('DELETE FROM user_providers WHERE user_id = ?').run(userId);
         const insertStmt = conn.prepare(`
           INSERT INTO user_providers (
-            user_id, id, name, custom, no_key_needed, base_url, key_link, models_json,
+            user_id, id, name, custom, no_key_needed, base_url, key_link, models_json, selected_models_json,
             encrypted_api_key, key_hint, verified_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         for (const entry of entries) {
           insertStmt.run(
@@ -1170,6 +1284,7 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
             entry.baseUrl,
             entry.keyLink || '',
             JSON.stringify(entry.models || []),
+            Array.isArray(entry.selectedModels) ? JSON.stringify(entry.selectedModels) : null,
             entry.encryptedKey || null,
             entry.keyHint || '',
             entry.verifiedAt || null,
@@ -1201,6 +1316,7 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
       getAiUsageSummary,
       recordAiUsageStart,
       recordAiUsageFinish,
+      listAiUsageLogs,
     },
     authStore,
     providerStore,

@@ -47,6 +47,36 @@ export function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
+export function formatElapsed(seconds) {
+  const sec = Math.max(0, Math.floor(Number(seconds) || 0));
+  const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+  const ss = String(sec % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+const AI_TASK_PRESETS = {
+  diagnose: {
+    page: 'diagnose',
+    label: 'AI 诊断',
+    steps: ['梳理发布时间线与各篇互动数据', '对照高赞与掉队笔记正文开头', '生成大白话改法建议与测试选题'],
+  },
+  planning: {
+    page: 'planning',
+    label: '生成选题建议',
+    steps: ['扫描知识库资料与历史已发覆盖度', '匹配聚焦方向并过滤撞车题目', '生成可直接开写的新选题建议'],
+  },
+  idea: {
+    page: 'idea',
+    label: '评估新想法',
+    steps: ['对照账号定位与现有知识库匹配度', '评估读者痛点与支撑依据是否足够', '给出可直接落地的标题与切入角度'],
+  },
+  studio: {
+    page: 'studio',
+    label: 'AI 创作处理',
+    steps: ['按定位检索并读取关联资料切片', '围绕真实依据组织正文与引文标注', '校验格式并准备人工审校结果'],
+  },
+};
+
 export function useWorkbench() {
   const state = ref(null);
   const report = ref(null);
@@ -124,6 +154,13 @@ export function useWorkbench() {
   const remoteBalanceText = ref('');
   let remoteBalanceSeq = 0;
 
+  const usageLogs = ref([]);
+  const usageLogsSummary = ref(null);
+  const usageLogsLoading = ref(false);
+  const usageLogsError = ref('');
+  const usageLogsFilter = ref('all');
+  let usageLogsSeq = 0;
+
   let reportSequence = 0;
 
   const auth = reactive({
@@ -184,10 +221,92 @@ export function useWorkbench() {
     return refreshPromise;
   }
 
+  const aiTask = reactive({
+    active: false,
+    recovered: false,
+    page: '',
+    subTask: '',
+    label: '',
+    steps: [],
+    startedAt: 0,
+    elapsedSec: 0,
+  });
+  let aiElapsedTimer = null;
+  let aiLockPollTimer = null;
+
+  function stopLockPolling() {
+    if (aiLockPollTimer) {
+      window.clearInterval(aiLockPollTimer);
+      aiLockPollTimer = null;
+    }
+  }
+
+  function stopAiTask() {
+    if (aiElapsedTimer) {
+      window.clearInterval(aiElapsedTimer);
+      aiElapsedTimer = null;
+    }
+    aiTask.active = false;
+    aiTask.recovered = false;
+    aiTask.subTask = '';
+  }
+
+  function startAiTask({ page: targetPage, subTask = '', label, steps, startedAt = Date.now(), recovered = false } = {}) {
+    if (aiElapsedTimer) {
+      window.clearInterval(aiElapsedTimer);
+      aiElapsedTimer = null;
+    }
+    const preset = AI_TASK_PRESETS[targetPage] || AI_TASK_PRESETS.diagnose;
+    aiTask.page = targetPage || preset.page;
+    aiTask.subTask = subTask || '';
+    aiTask.label = label || preset.label;
+    aiTask.steps = Array.isArray(steps) && steps.length ? [...steps] : [...preset.steps];
+    aiTask.startedAt = Number.isFinite(startedAt) ? startedAt : Date.now();
+    aiTask.recovered = Boolean(recovered);
+    aiTask.elapsedSec = Math.max(0, Math.floor((Date.now() - aiTask.startedAt) / 1000));
+    aiTask.active = true;
+    aiElapsedTimer = window.setInterval(() => {
+      aiTask.elapsedSec = Math.max(0, Math.floor((Date.now() - aiTask.startedAt) / 1000));
+    }, 1000);
+  }
+
   const aiConnection = new AiConnectionStatus(
     () => {
       connectionView.value = aiConnection.view();
       connectionData.value = aiConnection.data;
+      const lockInfo = connectionView.value?.lockInfo;
+      if (!aiTask.active && lockInfo?.kind === 'active') {
+        const preset = AI_TASK_PRESETS[lockInfo.page] || AI_TASK_PRESETS.diagnose;
+        const parsedStart = lockInfo.startedAt ? Date.parse(lockInfo.startedAt) : NaN;
+        startAiTask({
+          page: lockInfo.page || preset.page,
+          label: lockInfo.taskLabel || preset.label,
+          steps: preset.steps,
+          startedAt: Number.isFinite(parsedStart) ? parsedStart : Date.now(),
+          recovered: true,
+        });
+        if (!aiLockPollTimer) {
+          aiLockPollTimer = window.setInterval(() => {
+            if (!aiConnection.loading) void aiConnection.refresh();
+          }, 2000);
+        }
+      } else if (aiTask.recovered && lockInfo?.kind !== 'active') {
+        stopLockPolling();
+        const prevPage = aiTask.page;
+        stopAiTask();
+        if (state.value) {
+          void (async () => {
+            try {
+              state.value = validateState(await request('/api/state'));
+              syncEditorFromCurrent();
+              if (prevPage === 'diagnose' || prevPage === 'report' || page.value === 'diagnose' || page.value === 'report') {
+                void loadReport();
+              }
+              showToast('后台 AI 任务已完成，已为你同步最新结果');
+            } catch { /* 刷新失败时用户仍可手动刷新 */ }
+          })();
+        }
+      }
     },
     {
       getHeaders: authHeaders,
@@ -195,6 +314,12 @@ export function useWorkbench() {
     },
   );
   connectionView.value = aiConnection.view();
+
+  const activeModelLabel = computed(() => {
+    const data = connectionData.value;
+    if (!data?.configured) return '';
+    return [data.providerName || data.provider, data.model].filter(Boolean).join(' · ');
+  });
 
   const currentItem = computed(() => state.value?.items?.find(item => item.id === selectedId.value) || null);
 
@@ -237,7 +362,7 @@ export function useWorkbench() {
     const method = options.method || 'GET';
     const requestBody = options.body === undefined && ['POST', 'PATCH', 'DELETE'].includes(method) ? {} : options.body;
     const isLongAiCall = method === 'POST' && (
-      /^\/api\/items\/[^/]+\/(?:ai-draft|review)$/.test(path)
+      /^\/api\/items\/[^/]+\/(?:ai-draft|ai-refine|review)$/.test(path)
       || path === '/api/plan/ai-suggest'
       || path === '/api/plan/evaluate-idea'
       || path === '/api/report/ai-diagnose'
@@ -351,6 +476,12 @@ export function useWorkbench() {
     return state.value;
   }
 
+  function applyServerState(nextState, options = {}) {
+    state.value = validateState(nextState);
+    syncEditorFromCurrent(Boolean(options.editorRefresh));
+    return state.value;
+  }
+
   async function runAction(errorRef, task) {
     if (busy.value) return;
     busy.value = true;
@@ -364,6 +495,39 @@ export function useWorkbench() {
     } finally {
       busy.value = false;
     }
+  }
+
+  async function runAiTask({ page: targetPage, subTask = '', label, steps, errorRef, task }) {
+    if (busy.value || aiTask.active) return;
+    stopLockPolling();
+    startAiTask({ page: targetPage, subTask, label, steps });
+    if (errorRef) errorRef.value = '';
+    try {
+      await task();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'AI 请求没有完成，原内容已保留。';
+      if (errorRef) errorRef.value = message;
+      showToast(message, true);
+    } finally {
+      stopAiTask();
+      stopLockPolling();
+      void loadConnectionStatus();
+    }
+  }
+
+  async function clearStaleLock(errorRef = null) {
+    const ok = await confirmAction({
+      title: '确认解除残留保护锁',
+      content: '检测到上次意外退出遗留的保护锁文件。请确认当前没有其他窗口或后台终端正在调用 AI，确认后将清除锁文件并恢复使用。',
+      positiveText: '确认解除',
+      type: 'warning',
+    });
+    if (!ok) return;
+    await runAction(errorRef, async () => {
+      await request('/api/connection/unlock', { method: 'POST', body: {} });
+      await loadConnectionStatus();
+      showToast('已解除残留保护锁');
+    });
   }
 
   async function loadRemoteBalance() {
@@ -387,6 +551,29 @@ export function useWorkbench() {
   function loadConnectionStatus() {
     if (auth.mode === 'multi_tenant' && !auth.user) return Promise.resolve(null);
     return aiConnection.refresh();
+  }
+
+  async function loadUsageLogs(status = usageLogsFilter.value) {
+    if (auth.mode === 'multi_tenant' && !auth.user) return false;
+    const normalized = ['all', 'success', 'failed', 'pending'].includes(status) ? status : 'all';
+    usageLogsFilter.value = normalized;
+    const seq = ++usageLogsSeq;
+    usageLogsLoading.value = true;
+    usageLogsError.value = '';
+    try {
+      const data = await request(`/api/connection/logs?limit=50&status=${encodeURIComponent(normalized)}`);
+      if (seq !== usageLogsSeq) return false;
+      usageLogs.value = Array.isArray(data?.logs) ? data.logs : [];
+      usageLogsSummary.value = data?.summary || null;
+      return true;
+    } catch (error) {
+      if (seq === usageLogsSeq) {
+        usageLogsError.value = error instanceof Error ? error.message : '读取 AI 运行记录失败。';
+      }
+      return false;
+    } finally {
+      if (seq === usageLogsSeq) usageLogsLoading.value = false;
+    }
   }
 
   function selectActiveModel(providerId, model) {
@@ -458,8 +645,9 @@ export function useWorkbench() {
 
   function openSettings(tab = 'profile') {
     settingsOpen.value = true;
-    settingsTab.value = ['profile', 'ai', 'archived', 'account'].includes(tab) ? tab : 'profile';
+    settingsTab.value = ['profile', 'ai', 'logs', 'archived', 'account'].includes(tab) ? tab : 'profile';
     if (settingsTab.value === 'ai') loadRemoteBalance();
+    if (settingsTab.value === 'logs') void loadUsageLogs();
   }
 
   function closeSettings() {
@@ -495,11 +683,11 @@ export function useWorkbench() {
     }
     if (targetPage === 'studio' && state.value) {
       syncEditorFromCurrent();
-      if (!busy.value && !connectionView.value?.fresh) void loadConnectionStatus();
+      if (!busy.value && !connectionData.value) void loadConnectionStatus();
     }
-    if (targetPage === 'report' && state.value) {
+    if ((targetPage === 'report' || targetPage === 'diagnose') && state.value) {
       if (!report.value && !reportLoading.value) loadReport();
-      if (!busy.value && !connectionView.value?.fresh) void loadConnectionStatus();
+      if (!busy.value && !connectionData.value) void loadConnectionStatus();
     }
     return true;
   }
@@ -538,7 +726,7 @@ export function useWorkbench() {
     state.value = validateState(await request('/api/state'));
     document.title = `${PAGE_NAMES[page.value]} · 内容运营工作台`;
     syncEditorFromCurrent(true);
-    if (page.value === 'report') loadReport();
+    if (page.value === 'report' || page.value === 'diagnose') loadReport();
   }
 
   async function boot() {
@@ -645,8 +833,13 @@ export function useWorkbench() {
     metricsDirty.value = false;
     profileDirty.value = false;
     settingsOpen.value = false;
+    stopLockPolling();
+    stopAiTask();
     aiConnection.invalidate();
     remoteBalanceText.value = '';
+    usageLogs.value = [];
+    usageLogsSummary.value = null;
+    usageLogsError.value = '';
     showToast(allDevices ? '已退出当前账号及所有关联设备' : '已安全退出登录');
     return true;
   }
@@ -718,11 +911,23 @@ export function useWorkbench() {
     aiConnection,
     connectionView,
     connectionData,
+    activeModelLabel,
+    aiTask,
+    formatElapsed,
     remoteBalanceText,
+    usageLogs,
+    usageLogsSummary,
+    usageLogsLoading,
+    usageLogsError,
+    usageLogsFilter,
+    loadUsageLogs,
     showToast,
     request,
     writeState,
+    applyServerState,
     runAction,
+    runAiTask,
+    clearStaleLock,
     loadConnectionStatus,
     selectActiveModel,
     syncProviderModels,

@@ -92,9 +92,6 @@ refreshButton.addEventListener('click', () => {
 window.addEventListener('focus', () => {
   if (!submitting) showStatus();
 });
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) connection.invalidate();
-});
 window.addEventListener('beforeunload', event => {
   if (submitting || field.value) {
     event.preventDefault();

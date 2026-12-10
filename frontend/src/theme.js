@@ -94,6 +94,7 @@ export const PAGE_NAMES = {
   sources: '知识库',
   publish: '发布管理',
   report: '数据复盘',
+  diagnose: 'AI 诊断',
 };
 
 export const STATUS_META = {
@@ -109,6 +110,7 @@ export const PROVIDER_METAS = {
   Qwen: { name: '通义千问 Qwen', defaultModel: 'qwen-plus', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', keyLink: 'https://bailian.console.aliyun.com/' },
   Kimi: { name: 'Kimi / 月之暗面', defaultModel: 'kimi-latest', baseUrl: 'https://api.moonshot.cn/v1', keyLink: 'https://platform.moonshot.cn/console/api-keys' },
   Zhipu: { name: '智谱 GLM', defaultModel: 'glm-4-plus', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', keyLink: 'https://open.bigmodel.cn/' },
+  MiMo: { name: '小米 MiMo', defaultModel: 'mimo-v2.6-flash', baseUrl: 'https://api.xiaomimimo.com/v1', keyLink: 'https://platform.xiaomimimo.com' },
   SiliconFlow: { name: '硅基流动 SiliconFlow', defaultModel: 'Qwen/Qwen2.5-72B-Instruct', baseUrl: 'https://api.siliconflow.cn/v1', keyLink: 'https://cloud.siliconflow.cn/' },
   OpenAI: { name: 'OpenAI', defaultModel: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1', keyLink: 'https://platform.openai.com/api-keys' },
   Gemini: { name: 'Google Gemini', defaultModel: 'gemini-2.5-flash', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', keyLink: 'https://aistudio.google.com/app/apikey' },

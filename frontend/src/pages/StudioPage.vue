@@ -102,8 +102,30 @@
                   保存修改
                 </n-button>
                 <ModelSelector v-if="!isPublished" id="studio-model-selector" :wb="wb" />
-                <n-button v-if="!isPublished" id="ai-draft" secondary size="small" :disabled="wb.busy.value || isPublished || !aiCanClick" @click="runAiDraft">
-                  AI 资料起草
+                <n-button v-if="!isPublished" id="ai-draft" secondary size="small" :loading="isAiDrafting" :disabled="wb.busy.value || wb.aiTask.active || isPublished || !aiCanClick" @click="runAiDraft">
+                  {{ isAiDrafting ? `起草中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 资料起草' }}
+                </n-button>
+                <n-button
+                  v-if="!isPublished && hasBody"
+                  id="toggle-ai-refine-btn"
+                  secondary
+                  size="small"
+                  :type="refineOpen ? 'primary' : 'default'"
+                  :loading="isAiRefining"
+                  :disabled="wb.busy.value || (wb.aiTask.active && !isAiRefining)"
+                  @click="refineOpen = !refineOpen"
+                >
+                  {{ isAiRefining ? `微调中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 局部微调' }}
+                </n-button>
+                <n-button
+                  v-if="itemVersions.length > 0"
+                  id="open-versions-btn"
+                  quaternary
+                  size="small"
+                  :disabled="wb.busy.value"
+                  @click="versionsModalOpen = true"
+                >
+                  历史版本 ({{ itemVersions.length }})
                 </n-button>
                 <n-button id="copy-draft-btn" secondary size="small" :disabled="wb.busy.value" @click="copyBody">
                   复制正文
@@ -124,9 +146,66 @@
               <span id="body-count" class="muted-label">{{ bodyLen }} 字</span>
             </div>
 
-            <div v-if="!isPublished && !aiCanClick" id="ai-draft-status-hint" class="ai-status-inline" role="status">
+            <div v-if="refineSummary" id="ai-refine-summary" class="refine-summary-banner" role="status">
+              <span>已按指令完成局部微调：{{ refineSummary }}（改前内容已自动保留在「历史版本」中）</span>
+              <n-button quaternary size="tiny" @click="refineSummary = ''">知道了</n-button>
+            </div>
+
+            <div v-if="!isPublished && hasBody && refineOpen" id="ai-refine-panel" class="ios-inset-panel refine-panel">
+              <div class="ios-header-row" style="gap:8px;flex-wrap:wrap;">
+                <strong style="font-size:13.5px;color:#1d1d1f;">AI 局部微调</strong>
+                <span class="muted-label" style="font-size:12px;">保留已有事实与资料依据，微调前自动保留旧稿快照</span>
+              </div>
+              <div class="refine-chips">
+                <button
+                  v-for="(preset, idx) in REFINE_PRESETS"
+                  :key="preset"
+                  :id="`refine-preset-${idx}`"
+                  type="button"
+                  class="refine-chip-btn"
+                  :disabled="wb.busy.value || wb.aiTask.active"
+                  @click="refineInstruction = preset"
+                >
+                  {{ preset }}
+                </button>
+              </div>
+              <div class="refine-input-row">
+                <n-input
+                  id="ai-refine-instruction"
+                  v-model:value="refineInstruction"
+                  size="small"
+                  maxlength="300"
+                  placeholder="输入一句微调要求，例如：把开头改成痛点提问，保留原题和公式"
+                  :disabled="wb.busy.value || wb.aiTask.active"
+                  @keydown.enter.prevent="runAiRefine"
+                />
+                <n-button
+                  id="run-ai-refine-btn"
+                  type="primary"
+                  size="small"
+                  :loading="isAiRefining"
+                  :disabled="wb.busy.value || wb.aiTask.active || !aiCanClick || !refineInstruction.trim()"
+                  @click="runAiRefine"
+                >
+                  按指令微调
+                </n-button>
+              </div>
+            </div>
+
+            <div v-if="!isPublished && !aiCanClick && !(wb.aiTask.active && wb.aiTask.page === 'studio')" id="ai-draft-status-hint" class="ai-status-inline" role="status">
               <span class="muted-label">{{ aiUnavailableReason }}</span>
               <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <n-button
+                  v-if="wb.connectionView.value?.lockInfo?.kind === 'stale' && wb.connectionView.value?.lockInfo?.canClear"
+                  id="studio-unlock-stale-btn"
+                  quaternary
+                  size="tiny"
+                  type="warning"
+                  :disabled="wb.busy.value"
+                  @click="wb.clearStaleLock(editorError)"
+                >
+                  解除残留锁
+                </n-button>
                 <n-button
                   id="studio-refresh-ai-status"
                   quaternary
@@ -147,6 +226,16 @@
                 </n-button>
               </div>
             </div>
+
+            <AiThinkingCard
+              v-if="wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask !== 'verify'"
+              :label="wb.aiTask.label"
+              :steps="wb.aiTask.steps"
+              :elapsed-sec="wb.aiTask.elapsedSec"
+              :recovered="wb.aiTask.recovered"
+              :model-label="wb.activeModelLabel.value"
+              compact
+            />
           </form>
 
           <section v-if="item?.ai" id="editor-ai" class="ios-inset-panel" aria-label="AI 草稿来源">
@@ -207,12 +296,22 @@
               <span style="font-size:13.5px;">同时用 AI 对照知识库核查事实与数字（需联网，按实际 Token 计入今日用量）</span>
             </label>
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-              <n-button id="review-draft" secondary size="small" :disabled="wb.busy.value || isPublished || !validText" @click="runReview">
-                运行发布前检查
+              <n-button id="review-draft" secondary size="small" :loading="wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask === 'verify'" :disabled="wb.busy.value || wb.aiTask.active || isPublished || !validText" @click="runReview">
+                {{ (wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask === 'verify') ? `核查中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : '运行发布前检查' }}
               </n-button>
               <span class="muted-label" style="flex:1;">先过本地防错检查（有阻断项不花钱），再按需用 AI 比对资料真伪</span>
             </div>
           </div>
+
+          <AiThinkingCard
+            v-if="wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask === 'verify'"
+            :label="wb.aiTask.label"
+            :steps="wb.aiTask.steps"
+            :elapsed-sec="wb.aiTask.elapsedSec"
+            :recovered="wb.aiTask.recovered"
+            :model-label="wb.activeModelLabel.value"
+            compact
+          />
 
           <div id="review-results">
             <p v-if="!item?.review" class="muted-label">尚未运行检查。编辑完成后点击上方「运行发布前检查」。</p>
@@ -253,21 +352,65 @@
           </form>
 
           <div v-if="isPublished" id="published-info" class="ios-inset-panel" style="gap:6px;">
-            <a v-if="safePublishedUrl" :href="safePublishedUrl" class="muted-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">打开已发布链接</a>
-            <span v-else class="muted-label">网址不可用</span>
-            <p class="muted-label">登记时间：{{ formatDate(item?.publishedAt) }}</p>
+            <span class="muted-label">{{ item?.externalRecord ? '已发布（平台表导入）' : '已手工标记发布' }}</span>
+            <p class="muted-label">发布时间：{{ formatDate(item?.publishedAt) }}</p>
           </div>
         </div>
       </div>
     </div>
+
+    <n-modal
+      v-model:show="versionsModalOpen"
+      :mask-closable="true"
+      :close-on-esc="true"
+      transform-origin="center"
+    >
+      <div id="draft-versions-panel" class="versions-modal-card" role="dialog" aria-modal="true" aria-labelledby="versions-modal-title">
+        <div class="versions-modal-header">
+          <div>
+            <h2 id="versions-modal-title" style="font-size:16px;font-weight:650;">草稿历史版本</h2>
+            <p class="muted-label" style="font-size:12px;margin-top:2px;">每次手动保存、AI 起草或局部微调前自动保留最近 10 版，可随时回退。</p>
+          </div>
+          <n-button id="close-versions-modal" quaternary size="small" @click="versionsModalOpen = false">关闭</n-button>
+        </div>
+
+        <div class="versions-modal-body">
+          <p v-if="!itemVersions.length" class="muted-label">当前内容还没有历史版本快照。</p>
+          <article v-for="(ver, idx) in itemVersions" :key="ver.id" class="version-card">
+            <div class="version-card-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong style="font-size:13.5px;">第 {{ ver.revision }} 版</strong>
+                <n-tag size="tiny" round :bordered="false" type="info">{{ versionSourceLabel(ver.source) }}</n-tag>
+                <span class="muted-label" style="font-size:12px;">{{ formatDate(ver.savedAt) }}</span>
+              </div>
+              <n-button
+                v-if="!isPublished"
+                :id="`restore-version-${idx}`"
+                size="tiny"
+                secondary
+                type="primary"
+                :disabled="wb.busy.value || wb.aiTask.active"
+                @click="restoreVersion(ver)"
+              >
+                恢复此版本
+              </n-button>
+            </div>
+            <p v-if="ver.note" class="muted-label" style="font-size:12px;">{{ ver.note }}</p>
+            <div class="version-title">{{ ver.title }}</div>
+            <pre class="version-preview">{{ ver.body }}</pre>
+          </article>
+        </div>
+      </div>
+    </n-modal>
   </section>
 </template>
 
 <script setup>
 import { ref, computed, watch } from 'vue';
-import { NButton, NTag, NEmpty } from 'naive-ui';
+import { NButton, NTag, NEmpty, NModal, NInput } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
 import ModelSelector from '../components/ModelSelector.vue';
+import AiThinkingCard from '../components/AiThinkingCard.vue';
 import { formatDate, safeUrl } from '../composables/useWorkbench.js';
 
 const props = defineProps({
@@ -278,10 +421,23 @@ const editorError = ref('');
 const approveError = ref('');
 const aiVerifyChecked = ref(false);
 const humanConfirmed = ref(false);
+const versionsModalOpen = ref(false);
+const refineOpen = ref(false);
+const refineInstruction = ref('');
+const refineSummary = ref('');
+const REFINE_PRESETS = [
+  '开头更有悬念',
+  '精简压缩到 400 字内',
+  '语气更接地气',
+  '结尾加互动引导',
+];
 
 const item = computed(() => props.wb.currentItem.value);
 const isPublished = computed(() => item.value?.status === 'published');
 const isApproved = computed(() => item.value?.status === 'approved');
+const itemVersions = computed(() => Array.isArray(item.value?.versions) ? item.value.versions : []);
+const isAiDrafting = computed(() => props.wb.aiTask.active && props.wb.aiTask.page === 'studio' && props.wb.aiTask.subTask === 'draft');
+const isAiRefining = computed(() => props.wb.aiTask.active && props.wb.aiTask.page === 'studio' && props.wb.aiTask.subTask === 'refine');
 const approvedCount = computed(() => (props.wb.state.value?.items || []).filter(i => i.status === 'approved' && !i.archived).length);
 const resumeItem = computed(() => {
   const active = (props.wb.state.value?.items || []).filter(i => !i.archived && !['published', 'approved'].includes(i.status));
@@ -320,7 +476,6 @@ const approveHint = computed(() => {
 
 const citations = computed(() => Array.isArray(item.value?.ai?.citations) ? item.value.ai.citations : []);
 const retrievedChunks = computed(() => Array.isArray(item.value?.ai?.retrievedChunks) ? item.value.ai.retrievedChunks : []);
-const safePublishedUrl = computed(() => safeUrl(item.value?.publishedUrl));
 
 const linkedSources = computed(() => {
   const sids = Array.isArray(item.value?.sourceIds) ? item.value.sourceIds : [];
@@ -332,11 +487,25 @@ const linkedSources = computed(() => {
   });
 });
 
+watch(() => item.value?.id, () => {
+  versionsModalOpen.value = false;
+  refineOpen.value = false;
+  refineInstruction.value = '';
+  refineSummary.value = '';
+});
+
 watch([() => item.value?.id, () => item.value?.revision], () => {
   humanConfirmed.value = false;
   editorError.value = '';
   approveError.value = '';
 });
+
+function versionSourceLabel(source) {
+  if (source === 'ai-draft') return 'AI 起草前';
+  if (source === 'ai-refine') return 'AI 微调前';
+  if (source === 'restore') return '版本恢复前';
+  return '手动保存前';
+}
 
 watch([aiCanClick, validText, isPublished], () => {
   if (isPublished.value || !validText.value || !aiCanClick.value) {
@@ -351,10 +520,11 @@ function saveManualDraft() {
   });
 }
 
-function runAiDraft() {
+async function runAiDraft() {
   const cur = item.value;
-  if (!cur || props.wb.busy.value || cur.status === 'published') return;
-  props.wb.runAction(editorError, async () => {
+  if (!cur || props.wb.busy.value || props.wb.aiTask.active || cur.status === 'published') return;
+  editorError.value = '';
+  try {
     const latest = await props.wb.loadConnectionStatus();
     if (!latest || !props.wb.connectionView.value?.canGenerateDraft) {
       throw new Error(`${props.wb.connectionView.value?.reason || 'AI 暂不可用'} 未发送请求。`);
@@ -373,14 +543,93 @@ function runAiDraft() {
     });
     if (!confirmed) return;
     if (!props.wb.connectionView.value?.canGenerateDraft) throw new Error('状态已过期，请刷新后重试。');
-    try {
-      await props.wb.writeState(`/api/items/${encodeURIComponent(cur.id)}/ai-draft`, 'POST', {}, { editorRefresh: true });
-    } finally {
-      void props.wb.loadConnectionStatus();
+    await props.wb.runAiTask({
+      page: 'studio',
+      subTask: 'draft',
+      label: 'AI 资料起草',
+      steps: ['按定位检索并读取关联资料切片', '围绕真实依据组织标题、正文与引文标注', '校验格式并保存为新草稿'],
+      errorRef: editorError,
+      task: async () => {
+        await props.wb.writeState(`/api/items/${encodeURIComponent(cur.id)}/ai-draft`, 'POST', {}, { editorRefresh: true });
+        refineSummary.value = '';
+        const afterData = props.wb.connectionData.value;
+        const modelLabel = afterData?.providerName && afterData?.model ? `（${afterData.providerName} · ${afterData.model}）` : '';
+        props.wb.showToast(`AI 草稿已保存${modelLabel}`);
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '操作没有完成，输入已保留。';
+    editorError.value = message;
+    props.wb.showToast(message, true);
+  }
+}
+
+async function runAiRefine() {
+  const cur = item.value;
+  if (!cur || props.wb.busy.value || props.wb.aiTask.active || cur.status === 'published' || !hasBody.value) return;
+  const instruction = refineInstruction.value.trim();
+  if (!instruction) {
+    editorError.value = '请先输入或点选一条微调指令。';
+    return;
+  }
+  editorError.value = '';
+  try {
+    const latest = await props.wb.loadConnectionStatus();
+    if (!latest || !props.wb.connectionView.value?.canGenerateDraft) {
+      throw new Error(`${props.wb.connectionView.value?.reason || 'AI 暂不可用'} 未发送请求。`);
     }
-    const afterData = props.wb.connectionData.value;
-    const modelLabel = afterData?.providerName && afterData?.model ? `（${afterData.providerName} · ${afterData.model}）` : '';
-    props.wb.showToast(`AI 草稿已保存${modelLabel}`);
+    if (props.wb.editorDirty.value) {
+      await props.wb.saveEditorIfDirty();
+    }
+    const latestCur = props.wb.currentItem.value;
+    if (!latestCur || latestCur.status === 'published') {
+      throw new Error('当前内容状态已变化，无法发起微调。');
+    }
+    await props.wb.runAiTask({
+      page: 'studio',
+      subTask: 'refine',
+      label: 'AI 局部微调',
+      steps: ['读取当前正文、人设与绑定资料依据', '按你的微调指令定向优化表达', '保留改前快照并校验结果安全'],
+      errorRef: editorError,
+      task: async () => {
+        const res = await props.wb.request(`/api/items/${encodeURIComponent(latestCur.id)}/ai-refine`, {
+          method: 'POST',
+          body: { instruction, expectedRevision: latestCur.revision },
+        });
+        props.wb.applyServerState(res.state, { editorRefresh: true });
+        refineSummary.value = typeof res?.changeSummary === 'string' ? res.changeSummary : '已按指令完成局部微调。';
+        refineInstruction.value = '';
+        props.wb.showToast('AI 局部微调已完成，改前版本已自动存档');
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '微调没有完成，原稿已保留。';
+    editorError.value = message;
+    props.wb.showToast(message, true);
+  }
+}
+
+async function restoreVersion(version) {
+  const cur = item.value;
+  if (!cur || props.wb.busy.value || props.wb.aiTask.active || cur.status === 'published') return;
+  const dirtyNote = props.wb.editorDirty.value ? '当前页面还有未保存的编辑内容，恢复后会直接覆盖；' : '';
+  const ok = await props.wb.confirmAction({
+    title: `恢复至第 ${version.revision} 版？`,
+    content: `${dirtyNote}系统会先把当前已保存正文保留为一条新快照，再恢复所选历史版本，并清除旧的发布前检查结果。`,
+    positiveText: '确认恢复',
+    type: 'warning',
+  });
+  if (!ok) return;
+  await props.wb.runAction(editorError, async () => {
+    await props.wb.writeState(
+      `/api/items/${encodeURIComponent(cur.id)}/restore-version`,
+      'POST',
+      { versionId: version.id, expectedRevision: cur.revision },
+      { editorRefresh: true },
+    );
+    versionsModalOpen.value = false;
+    refineSummary.value = '';
+    props.wb.showToast(`已恢复至第 ${version.revision} 版，请重新运行发布前检查`);
   });
 }
 
@@ -435,37 +684,59 @@ function archiveItem() {
   });
 }
 
-function runReview() {
+async function runReview() {
   const cur = item.value;
-  if (!cur) return;
+  if (!cur || props.wb.busy.value || props.wb.aiTask.active) return;
   const wantAi = Boolean(aiVerifyChecked.value && aiCanClick.value && validText.value);
-  props.wb.runAction(approveError, async () => {
-    await props.wb.saveEditorIfDirty();
-    if (wantAi) {
-      const latest = await props.wb.loadConnectionStatus();
-      if (!latest || !props.wb.connectionView.value?.canGenerateDraft) {
-        throw new Error(`${props.wb.connectionView.value?.reason || 'AI 暂不可用'} 未发起 AI 核查，请取消勾选或先解决连接问题。`);
-      }
-      const okVerify = await props.wb.confirmAction({
-        title: '发起 AI 对照核查',
-        content: '将把当前正文与知识库资料发给 AI 进行一致性对照核查（受单次请求长度与安全护栏保护），继续吗？',
-        positiveText: '开始核查',
-        type: 'primary',
-      });
-      if (!okVerify) return;
-    }
-    try {
+  if (!wantAi) {
+    props.wb.runAction(approveError, async () => {
+      await props.wb.saveEditorIfDirty();
       await props.wb.writeState(
         `/api/items/${encodeURIComponent(cur.id)}/review`,
         'POST',
-        wantAi ? { aiVerify: true } : {},
+        {},
         { editorRefresh: true },
       );
-    } finally {
-      if (wantAi) void props.wb.loadConnectionStatus();
+      props.wb.showToast('发布前检查已完成');
+    });
+    return;
+  }
+
+  approveError.value = '';
+  try {
+    await props.wb.saveEditorIfDirty();
+    const latest = await props.wb.loadConnectionStatus();
+    if (!latest || !props.wb.connectionView.value?.canGenerateDraft) {
+      throw new Error(`${props.wb.connectionView.value?.reason || 'AI 暂不可用'} 未发起 AI 核查，请取消勾选或先解决连接问题。`);
     }
-    props.wb.showToast(wantAi ? '本地检查与 AI 对照核查已完成' : '发布前检查已完成');
-  });
+    const okVerify = await props.wb.confirmAction({
+      title: '发起 AI 对照核查',
+      content: '将把当前正文与知识库资料发给 AI 进行一致性对照核查（受单次请求长度与安全护栏保护），继续吗？',
+      positiveText: '开始核查',
+      type: 'primary',
+    });
+    if (!okVerify) return;
+    await props.wb.runAiTask({
+      page: 'studio',
+      subTask: 'verify',
+      label: 'AI 对照核查',
+      steps: ['先过本地规则与格式阻断检查', '提取正文结论与知识库逐条对比', '合并写入发布前检查清单'],
+      errorRef: approveError,
+      task: async () => {
+        await props.wb.writeState(
+          `/api/items/${encodeURIComponent(cur.id)}/review`,
+          'POST',
+          { aiVerify: true },
+          { editorRefresh: true },
+        );
+        props.wb.showToast('本地检查与 AI 对照核查已完成');
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '发布前检查未能完成。';
+    approveError.value = message;
+    props.wb.showToast(message, true);
+  }
 }
 
 function shortTitle(val) {
@@ -564,5 +835,129 @@ function submitApprove() {
   border-radius: 10px;
   background: rgba(118, 118, 128, 0.08);
   font-size: 12.5px;
+}
+
+.refine-summary-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(4, 120, 87, 0.08);
+  border: 1px solid rgba(4, 120, 87, 0.2);
+  color: #065f46;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.refine-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.refine-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.refine-chip-btn {
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  background: #ffffff;
+  color: #1d1d1f;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.refine-chip-btn:hover:not(:disabled) {
+  border-color: #ff2442;
+  color: #ff2442;
+  background: rgba(255, 36, 66, 0.04);
+}
+
+.refine-chip-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.refine-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.versions-modal-card {
+  width: min(720px, 92vw);
+  max-height: 82vh;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.versions-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.07);
+}
+
+.versions-modal-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.version-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: #ffffff;
+}
+
+.version-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.version-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #1d1d1f;
+}
+
+.version-preview {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(118, 118, 128, 0.06);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #3a3a3c;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 150px;
+  overflow-y: auto;
 }
 </style>

@@ -23,12 +23,22 @@
 
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <ModelSelector id="idea-model-selector" :wb="wb" size="medium" />
-        <n-button id="diagnose-idea-btn" type="primary" :loading="wb.busy.value" :disabled="wb.busy.value" @click="diagnose">
-          AI 诊断与评估
+        <n-button id="diagnose-idea-btn" type="primary" :loading="wb.aiTask.active && wb.aiTask.page === 'idea'" :disabled="wb.busy.value || wb.aiTask.active" @click="diagnose">
+          {{ (wb.aiTask.active && wb.aiTask.page === 'idea') ? `正在评估 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 诊断与评估' }}
         </n-button>
       </div>
 
       <p v-if="ideaError" id="idea-error" class="form-error" role="alert">{{ ideaError }}</p>
+
+      <AiThinkingCard
+        v-if="wb.aiTask.active && wb.aiTask.page === 'idea'"
+        :label="wb.aiTask.label"
+        :steps="wb.aiTask.steps"
+        :elapsed-sec="wb.aiTask.elapsedSec"
+        :recovered="wb.aiTask.recovered"
+        :model-label="wb.activeModelLabel.value"
+        compact
+      />
 
       <div v-if="diagnosis" id="idea-diagnosis-result" class="ios-inset-panel">
         <div class="ios-header-row">
@@ -57,6 +67,7 @@
 import { ref, computed } from 'vue';
 import { NTabs, NTab, NInput, NButton, NTag } from 'naive-ui';
 import ModelSelector from '../components/ModelSelector.vue';
+import AiThinkingCard from '../components/AiThinkingCard.vue';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -81,12 +92,14 @@ function diagnose() {
     props.wb.showToast('请输入至少 3 个字的想法', true);
     return;
   }
-  props.wb.runAction(ideaError, async () => {
-    try {
+  props.wb.runAiTask({
+    page: 'idea',
+    label: '评估新想法',
+    steps: ['对照账号定位与现有知识库匹配度', '评估读者痛点与支撑依据是否足够', '给出可直接落地的标题与切入角度'],
+    errorRef: ideaError,
+    task: async () => {
       diagnosis.value = await props.wb.request('/api/plan/evaluate-idea', { method: 'POST', body: { idea: text } });
-    } finally {
-      void props.wb.loadConnectionStatus();
-    }
+    },
   });
 }
 

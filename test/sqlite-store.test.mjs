@@ -214,7 +214,43 @@ test('SqliteStore：每日防刷上限支持调整、关闭及按北京时间自
   const unlimited = store.usageStore.getAiUsageSummary('2026-12-03');
   assert.equal(unlimited.unlimited, true);
   assert.equal(unlimited.dailyLimitCny, null);
+  assert.equal(unlimited.lastDailyLimitCny, 1.5, '开启不限制后仍应记住上次设置过的日上限数值');
+
+  store.usageStore.setAiDailyLimit(35);
+  store.usageStore.setAiDailyLimit(null);
   store.close();
+
+  const reopened = createSqliteStore({ dbFile });
+  reopened.load();
+  const afterRestartGuard = reopened.usageStore.getAiUsageSummary('2026-12-03');
+  assert.equal(afterRestartGuard.dailyLimitCny, null);
+  assert.equal(afterRestartGuard.lastDailyLimitCny, 35);
+
+  reopened.providerStore.saveUserProviderStateTx(1, {
+    activeProviderId: 'MiMo',
+    activeModel: 'mimo-v2.6-flash',
+    entry: {
+      id: 'MiMo',
+      name: '小米 MiMo',
+      custom: false,
+      noKeyNeeded: false,
+      baseUrl: 'https://api.xiaomimimo.com/v1',
+      keyLink: 'https://platform.xiaomimimo.com',
+      models: ['mimo-v2.5-asr', 'mimo-v2.6-flash', 'mimo-v2.6-pro'],
+      selectedModels: ['mimo-v2.6-flash', 'mimo-v2.6-pro'],
+      encryptedKey: 'CIPHER:mimo',
+      keyHint: 'sk-m••••0001',
+      verifiedAt: '2026-12-08T00:00:00Z',
+    },
+  });
+  reopened.close();
+
+  const reopened2 = createSqliteStore({ dbFile });
+  reopened2.load();
+  const providerState = reopened2.providerStore.getUserProvidersState(1);
+  const savedMimo = providerState.providers.find(p => p.id === 'MiMo');
+  assert.deepEqual(savedMimo?.selectedModels, ['mimo-v2.6-flash', 'mimo-v2.6-pro']);
+  reopened2.close();
 });
 
 test('HTTP + SQLite 全闭环：状态流转、409 乐观锁、备份导出、每日护栏接口与 .db 防穿越', async t => {
@@ -253,7 +289,7 @@ test('HTTP + SQLite 全闭环：状态流转、409 乐观锁、备份导出、�
 
   assert.equal((await req(`/api/items/${itemId}/review`, 'POST', {})).status, 200);
   assert.equal((await req(`/api/items/${itemId}/approve`, 'POST', {})).status, 200);
-  assert.equal((await req(`/api/items/${itemId}/publish`, 'POST', { url: 'https://example.com/sqlite-ok' })).status, 200);
+  assert.equal((await req(`/api/items/${itemId}/publish`, 'POST', { url: 'https://example.com/ignored' })).status, 200);
   assert.equal((await req(`/api/items/${itemId}/metrics`, 'POST', { views: 200, likes: 30, comments: 5, saves: 5 })).status, 200);
 
   const reportRes = await req('/api/report');
@@ -273,7 +309,7 @@ test('HTTP + SQLite 全闭环：状态流转、409 乐观锁、备份导出、�
   const exported = await req('/api/export');
   assert.equal(exported.status, 200);
   assert.match(exported.headers.get('content-disposition'), /\.json/);
-  assert.equal(JSON.parse(exported.text).items[0].publishedUrl, 'https://example.com/sqlite-ok');
+  assert.equal(JSON.parse(exported.text).items[0].publishedUrl, null);
   assert.equal(STORAGE_LIMITS.sqlite.maxItems, 10000);
 });
 
@@ -343,5 +379,116 @@ test('SqliteStore：无损持久化 externalRecord、noteFormat 与全漏斗指�
 
   const sReload = createSqliteStore({ dbFile: legacyDbFile });
   assert.equal(sReload.load().items[0].publishedTitle, '小红书改后标题');
+
+  // 4) 验证 playbook 与 diagnoses 在 SQLite 中的无损持久化与重启还原
+  let withPlaybook = mutate(sReload.load(), 'POST', '/api/playbook', {
+    rule: '标题写出具体题型与避坑点',
+    evidence: '实测点击更高',
+  });
+  withPlaybook = mutate(withPlaybook, 'POST', '/api/report/diagnoses', {
+    question: '为什么最近点击降了？',
+    measuredCount: 2,
+    model: 'deepseek-chat',
+    provider: 'DeepSeek',
+    directAnswer: '最近标题泛化导致点开少。',
+    coreConclusion: '标题缺少具体考点锚点。',
+    comparisons: [{ label: '标题对比', detail: '带题型篇点击更高' }],
+    concreteFixes: [{ area: '标题改写', beforeOrIssue: '太宽泛', suggestion: '改为：专升本积分｜易错换元三步' }],
+    nextTopics: [{ title: '易错换元对比卡', angle: '对比错解', reason: '测试改版', estimatedMinutes: 30, sourceIds: [] }],
+    suggestedRules: [{ rule: '标题带题型', evidence: '实测', reason: '提高点击' }],
+    staleRuleHints: [],
+  });
+  sReload.save(withPlaybook);
   sReload.close();
+
+  const sVerifyPlaybook = createSqliteStore({ dbFile: legacyDbFile });
+  const reloadedMeta = sVerifyPlaybook.load();
+  assert.equal(reloadedMeta.playbook.length, 1);
+  assert.equal(reloadedMeta.playbook[0].rule, '标题写出具体题型与避坑点');
+  assert.equal(reloadedMeta.diagnoses.length, 1);
+  assert.equal(reloadedMeta.diagnoses[0].coreConclusion, '标题缺少具体考点锚点。');
+  sVerifyPlaybook.close();
+});
+
+test('SqliteStore：无损持久化草稿历史版本 versions_json、支持 AI 运行记录筛选与旧表幂等升级', async t => {
+  const dir = await makeTempDir(t, 'solo-sqlite-versions-logs-');
+  const dbFile = join(dir, 'workbench.db');
+  const store1 = createSqliteStore({ dbFile });
+  let state = mutate(store1.load(), 'POST', '/api/plan', { count: 1 }, store1.limits);
+  const itemId = state.items[0].id;
+  state = mutate(state, 'PATCH', `/api/items/${itemId}`, { title: '初版标题', body: VALID_BODY }, store1.limits);
+  state = mutate(state, 'PATCH', `/api/items/${itemId}`, {
+    title: '微调后标题',
+    body: `${VALID_BODY} 补充第二版段落。`,
+    versionSource: 'ai-refine',
+    versionNote: '微调前自动保留',
+  }, store1.limits);
+  store1.save(state);
+
+  // 写入多条 AI 调用记录（含显式 taskLabel 与无 taskLabel 的历史推断场景）
+  store1.usageStore.recordAiUsageStart({
+    id: 'log-1',
+    dayKey: '2026-12-10',
+    provider: 'DeepSeek',
+    model: 'deepseek-chat',
+    taskLabel: null,
+    createdAt: '2026-12-10T01:00:00.000Z',
+  });
+  store1.usageStore.recordAiUsageFinish({
+    id: 'log-1',
+    status: 'success',
+    promptTokens: 320,
+    completionTokens: 180,
+    totalTokens: 500,
+    estimatedCny: 0.0012,
+    responseShape: { finishReason: 'stop', contentPreview: '{"status":"diagnosed","coreConclusion":"测试"}' },
+    completedAt: '2026-12-10T01:00:03.500Z',
+  });
+  store1.usageStore.recordAiUsageStart({
+    id: 'log-2',
+    dayKey: '2026-12-10',
+    provider: 'MiMo',
+    model: 'mimo-v2.6-flash',
+    taskLabel: 'AI 局部微调',
+    createdAt: '2026-12-10T01:05:00.000Z',
+  });
+  store1.usageStore.recordAiUsageFinish({
+    id: 'log-2',
+    status: 'failed',
+    errorMessage: '模型接口超时',
+    completedAt: '2026-12-10T01:05:10.000Z',
+  });
+  store1.close();
+
+  // 重新打开验证 versions_json 与 listAiUsageLogs
+  const store2 = createSqliteStore({ dbFile });
+  const loaded = store2.load();
+  assert.equal(loaded.items[0].versions.length, 1);
+  assert.equal(loaded.items[0].versions[0].title, '初版标题');
+  assert.equal(loaded.items[0].versions[0].source, 'ai-refine');
+
+  const allLogs = store2.usageStore.listAiUsageLogs({ limit: 10, status: 'all' });
+  assert.equal(allLogs.length, 2);
+  assert.equal(allLogs[0].id, 'log-2');
+  assert.equal(allLogs[0].taskLabel, 'AI 局部微调');
+  assert.equal(allLogs[0].durationMs, 10000);
+  assert.equal(allLogs[1].id, 'log-1');
+  assert.equal(allLogs[1].taskLabel, 'AI 诊断', '历史无 task_label 记录应按 responseShape 推断任务名称');
+  assert.equal(allLogs[1].durationMs, 3500);
+
+  const failedOnly = store2.usageStore.listAiUsageLogs({ limit: 10, status: 'failed' });
+  assert.equal(failedOnly.length, 1);
+  assert.equal(failedOnly[0].errorMessage, '模型接口超时');
+  store2.close();
+
+  // 模拟缺失 versions_json 与 task_label 的旧 v2 库，验证无损幂等补列
+  const rawDb = new DatabaseSync(dbFile);
+  rawDb.exec('ALTER TABLE items DROP COLUMN versions_json; ALTER TABLE ai_usage_logs DROP COLUMN task_label;');
+  rawDb.close();
+
+  const store3 = createSqliteStore({ dbFile });
+  const upgraded = store3.load();
+  assert.equal(upgraded.items.length, 1);
+  assert.equal(store3.usageStore.listAiUsageLogs({ limit: 10 }).length, 2);
+  store3.close();
 });

@@ -30,6 +30,109 @@ function webUrl(value, required = false) {
   if (url.protocol !== 'https:' || url.username || url.password) fail('仅接受不包含账号密码的 HTTPS 网页链接。');
   return url.href;
 }
+const MAX_PLAYBOOK_TOTAL = 20;
+const MAX_PLAYBOOK_ENABLED = 10;
+const MAX_DIAGNOSES = 5;
+const PLAYBOOK_SCOPES = ['planning', 'idea', 'draft'];
+
+function normalizePlaybookScope(raw) {
+  if (raw === undefined) return [...PLAYBOOK_SCOPES];
+  if (!Array.isArray(raw)) fail('适用环节格式无效。');
+  const clean = [...new Set(raw.filter(s => PLAYBOOK_SCOPES.includes(s)))];
+  if (!clean.length || clean.length !== raw.length) fail('适用环节只能包含 planning、idea 或 draft。');
+  return clean;
+}
+
+function buildDiagnosisRecord(body, sourcesSet) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) fail('诊断记录格式无效。');
+  const question = own(body, 'question') && body.question !== null ? text(body.question, '提问内容', 1200, false) : '';
+  const measuredCount = integer(body.measuredCount, '诊断样本数', 1, 100000);
+  const model = own(body, 'model') && body.model !== null ? text(body.model, '模型名称', 80, false) : '';
+  const provider = own(body, 'provider') && body.provider !== null ? text(body.provider, '模型渠道', 60, false) : '';
+  const directAnswer = text(body.directAnswer, '直接回答', 600);
+  const coreConclusion = text(body.coreConclusion, '核心诊断结论', 240);
+
+  if (!Array.isArray(body.comparisons) || !body.comparisons.length || body.comparisons.length > 4) {
+    fail('好坏对比条目数量须在 1 到 4 条之间。');
+  }
+  const comparisons = body.comparisons.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail(`第 ${idx + 1} 条对比格式无效。`);
+    return {
+      label: text(entry.label, `第 ${idx + 1} 条对比标题`, 40),
+      detail: text(entry.detail, `第 ${idx + 1} 条对比说明`, 320),
+    };
+  });
+
+  if (!Array.isArray(body.concreteFixes) || !body.concreteFixes.length || body.concreteFixes.length > 4) {
+    fail('可抄改法条目数量须在 1 到 4 条之间。');
+  }
+  const concreteFixes = body.concreteFixes.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail(`第 ${idx + 1} 条改法格式无效。`);
+    return {
+      area: text(entry.area, `第 ${idx + 1} 条改法位置`, 40),
+      beforeOrIssue: own(entry, 'beforeOrIssue') && entry.beforeOrIssue !== null
+        ? text(entry.beforeOrIssue, `第 ${idx + 1} 条原写法`, 200, false)
+        : '',
+      suggestion: text(entry.suggestion, `第 ${idx + 1} 条改写建议`, 360),
+    };
+  });
+
+  if (!Array.isArray(body.nextTopics) || !body.nextTopics.length || body.nextTopics.length > 3) {
+    fail('下篇选题数量须在 1 到 3 条之间。');
+  }
+  const nextTopics = body.nextTopics.map((topic, idx) => {
+    if (!topic || typeof topic !== 'object' || Array.isArray(topic)) fail(`第 ${idx + 1} 个选题格式无效。`);
+    const rawIds = Array.isArray(topic.sourceIds) ? topic.sourceIds.filter(sid => typeof sid === 'string' && sourcesSet.has(sid)) : [];
+    const sourceIds = [...new Set(rawIds)];
+    return {
+      title: text(topic.title, `第 ${idx + 1} 个选题标题`, 120),
+      angle: text(topic.angle, `第 ${idx + 1} 个选题角度`, 320),
+      reason: text(topic.reason, `第 ${idx + 1} 个选题依据`, 420),
+      estimatedMinutes: integer(topic.estimatedMinutes ?? 35, `第 ${idx + 1} 个选题用时`, 20, 180),
+      sourceIds,
+      needsMaterials: sourceIds.length === 0,
+    };
+  });
+
+  const rawRules = body.suggestedRules === undefined ? [] : body.suggestedRules;
+  if (!Array.isArray(rawRules) || rawRules.length > 2) fail('经验卡建议最多 2 条。');
+  const suggestedRules = rawRules.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail(`第 ${idx + 1} 条经验卡建议格式无效。`);
+    return {
+      rule: text(entry.rule, `第 ${idx + 1} 条经验规则`, 120),
+      evidence: own(entry, 'evidence') && entry.evidence !== null ? text(entry.evidence, `第 ${idx + 1} 条经验依据`, 160, false) : '',
+      reason: own(entry, 'reason') && entry.reason !== null ? text(entry.reason, `第 ${idx + 1} 条推荐理由`, 200, false) : '',
+    };
+  });
+
+  const rawStale = body.staleRuleHints === undefined ? [] : body.staleRuleHints;
+  if (!Array.isArray(rawStale) || rawStale.length > 3) fail('旧经验淘汰提醒最多 3 条。');
+  const staleRuleHints = rawStale.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail(`第 ${idx + 1} 条旧经验提醒格式无效。`);
+    return {
+      ruleId: text(entry.ruleId, `第 ${idx + 1} 条旧经验编号`, 100),
+      ruleText: text(entry.ruleText, `第 ${idx + 1} 条旧经验内容`, 120),
+      advice: text(entry.advice, `第 ${idx + 1} 条调整建议`, 220),
+    };
+  });
+
+  return {
+    id: id(),
+    createdAt: now(),
+    question,
+    measuredCount,
+    model,
+    provider,
+    directAnswer,
+    coreConclusion,
+    comparisons,
+    concreteFixes,
+    nextTopics,
+    suggestedRules,
+    staleRuleHints,
+  };
+}
+
 function event(state, type, message, maxEvents = 300) {
   state.events.unshift({ id: id(), type, message, createdAt: now() });
   state.events = state.events.slice(0, maxEvents);
@@ -379,15 +482,86 @@ export function mutate(original, method, path, body = {}, options = {}) {
     const typeLabels = { video_transcript: '短视频台词', manual_post: '历史笔记' };
     const label = typeLabels[sourceType] || '资料';
     event(state, 'source', `已保存${label}「${source.title}」。链接仅作来源记录，不会自动抓取。`, maxEvents);
+  } else if (method === 'POST' && path === '/api/playbook') {
+    if (!Array.isArray(state.playbook)) state.playbook = [];
+    if (state.playbook.length >= MAX_PLAYBOOK_TOTAL) {
+      fail(`经验卡最多保存 ${MAX_PLAYBOOK_TOTAL} 条，请先删除不需要的旧经验。`);
+    }
+    const rule = text(body.rule, '经验规则', 120);
+    if (state.playbook.some(entry => entry.rule === rule)) {
+      fail('这条经验已经保存过了，无需重复添加。');
+    }
+    const evidence = own(body, 'evidence') && body.evidence !== null
+      ? text(body.evidence, '依据说明', 160, false)
+      : '';
+    const scope = normalizePlaybookScope(body.scope);
+    if (own(body, 'enabled') && typeof body.enabled !== 'boolean') fail('启用状态必须是布尔值。');
+    const enabled = body.enabled === undefined ? true : body.enabled;
+    if (enabled && state.playbook.filter(entry => entry.enabled).length >= MAX_PLAYBOOK_ENABLED) {
+      fail(`当前最多同时启用 ${MAX_PLAYBOOK_ENABLED} 条经验卡，以免挤占资料正文预算；请先停用一条旧经验。`);
+    }
+    const ts = now();
+    state.playbook.unshift({ id: id(), rule, scope, evidence, enabled, createdAt: ts, updatedAt: ts });
+    event(state, 'playbook', `已采纳账号经验卡：「${rule}」。`, maxEvents);
+  } else if (method === 'POST' && path === '/api/report/diagnoses') {
+    if (!Array.isArray(state.diagnoses)) state.diagnoses = [];
+    const sourcesSet = new Set(state.sources.map(s => s.id));
+    const record = buildDiagnosisRecord(body, sourcesSet);
+    state.diagnoses.unshift(record);
+    state.diagnoses = state.diagnoses.slice(0, MAX_DIAGNOSES);
+    event(state, 'diagnose', `已完成 AI 诊断（基于 ${record.measuredCount} 篇已发布数据），结果已保留在最近记录中。`, maxEvents);
   } else {
     const sourceMatch = path.match(/^\/api\/sources\/([^/]+)$/);
-    const itemMatch = path.match(/^\/api\/items\/([^/]+)(?:\/(review|approve|publish|published-title|metrics|archive|unarchive))?$/);
+    const playbookMatch = path.match(/^\/api\/playbook\/([^/]+)$/);
+    const diagnosisMatch = path.match(/^\/api\/report\/diagnoses\/([^/]+)$/);
+    const itemMatch = path.match(/^\/api\/items\/([^/]+)(?:\/(review|approve|publish|published-title|metrics|archive|unarchive|restore-version))?$/);
     if (method === 'DELETE' && sourceMatch) {
       const source = state.sources.find(entry => entry.id === sourceMatch[1]);
       if (!source) fail('资料不存在。', 404);
       if (state.items.some(item => item.sourceIds.includes(source.id))) fail('该资料已被内容引用，不能删除。');
       state.sources = state.sources.filter(entry => entry.id !== source.id);
       event(state, 'source', `已删除资料「${source.title}」。`, maxEvents);
+    } else if (playbookMatch && method === 'PATCH') {
+      if (!Array.isArray(state.playbook)) state.playbook = [];
+      const entry = state.playbook.find(p => p.id === playbookMatch[1]);
+      if (!entry) fail('找不到这条经验卡。', 404);
+      if (!own(body, 'rule') && !own(body, 'evidence') && !own(body, 'scope') && !own(body, 'enabled')) {
+        fail('没有提交需要修改的经验卡内容。');
+      }
+      if (own(body, 'rule')) {
+        const nextRule = text(body.rule, '经验规则', 120);
+        if (state.playbook.some(p => p.id !== entry.id && p.rule === nextRule)) {
+          fail('已存在相同内容的操作经验卡。');
+        }
+        entry.rule = nextRule;
+      }
+      if (own(body, 'evidence')) {
+        entry.evidence = body.evidence === null ? '' : text(body.evidence, '依据说明', 160, false);
+      }
+      if (own(body, 'scope')) {
+        entry.scope = normalizePlaybookScope(body.scope);
+      }
+      if (own(body, 'enabled')) {
+        if (typeof body.enabled !== 'boolean') fail('启用状态必须是布尔值。');
+        if (body.enabled && !entry.enabled && state.playbook.filter(p => p.enabled).length >= MAX_PLAYBOOK_ENABLED) {
+          fail(`当前最多同时启用 ${MAX_PLAYBOOK_ENABLED} 条经验卡，请先停用一条旧经验。`);
+        }
+        entry.enabled = body.enabled;
+      }
+      entry.updatedAt = now();
+      event(state, 'playbook', `已更新经验卡「${entry.rule}」${entry.enabled ? '' : '（已停用）'}。`, maxEvents);
+    } else if (playbookMatch && method === 'DELETE') {
+      if (!Array.isArray(state.playbook)) state.playbook = [];
+      const entry = state.playbook.find(p => p.id === playbookMatch[1]);
+      if (!entry) fail('找不到这条经验卡。', 404);
+      state.playbook = state.playbook.filter(p => p.id !== entry.id);
+      event(state, 'playbook', `已删除经验卡「${entry.rule}」。`, maxEvents);
+    } else if (diagnosisMatch && method === 'DELETE') {
+      if (!Array.isArray(state.diagnoses)) state.diagnoses = [];
+      const entry = state.diagnoses.find(d => d.id === diagnosisMatch[1]);
+      if (!entry) fail('找不到这条诊断记录。', 404);
+      state.diagnoses = state.diagnoses.filter(d => d.id !== entry.id);
+      event(state, 'diagnose', '已删除一条历史 AI 诊断记录。', maxEvents);
     } else if (method === 'DELETE' && itemMatch && !itemMatch[2]) {
       const item = state.items.find(entry => entry.id === itemMatch[1]);
       if (!item) fail('内容不存在。', 404);
@@ -408,12 +582,68 @@ export function mutate(original, method, path, body = {}, options = {}) {
             fail(`这条内容已在其他页面被修改（服务器当前为第 ${item.revision} 版）。本次保存未生效，请刷新查看最新版本后合并你的修改，避免覆盖。`, 409);
           }
         }
-        if (own(body, 'title')) item.title = text(body.title, '标题', 200);
-        if (own(body, 'body')) item.body = text(body.body, '正文', 20000, false);
+        const versionSource = own(body, 'versionSource') && ['manual', 'ai-draft', 'ai-refine'].includes(body.versionSource)
+          ? body.versionSource
+          : 'manual';
+        const versionNote = own(body, 'versionNote') && typeof body.versionNote === 'string'
+          ? body.versionNote.trim().slice(0, 160)
+          : '';
+        const nextTitle = own(body, 'title') ? text(body.title, '标题', 200) : item.title;
+        const nextBody = own(body, 'body') ? text(body.body, '正文', 20000, false) : item.body;
+        if (item.body.trim() && (nextTitle !== item.title || nextBody !== item.body)) {
+          if (!Array.isArray(item.versions)) item.versions = [];
+          const newest = item.versions[0];
+          if (!newest || newest.title !== item.title || newest.body !== item.body) {
+            item.versions.unshift({
+              id: id(),
+              revision: item.revision,
+              title: item.title,
+              body: item.body,
+              source: versionSource,
+              note: versionNote,
+              savedAt: now(),
+            });
+            item.versions = item.versions.slice(0, 10);
+          }
+        }
+        item.title = nextTitle;
+        item.body = nextBody;
         item.revision += 1;
         item.review = null;
         item.status = 'draft';
         event(state, 'edit', `「${item.title}」保存为第 ${item.revision} 版，需重新检查与确认。`, maxEvents);
+      } else if (method === 'POST' && action === 'restore-version') {
+        if (item.status === 'published') fail('已发布内容不能恢复历史版本，请保留发布时版本。');
+        if (own(body, 'expectedRevision')) {
+          if (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0) fail('版本号无效。');
+          if (body.expectedRevision !== item.revision) {
+            fail(`这条内容已在其他页面被修改（服务器当前为第 ${item.revision} 版），请刷新后再恢复版本。`, 409);
+          }
+        }
+        const versionId = text(body.versionId, '历史版本编号', 100);
+        const target = Array.isArray(item.versions) ? item.versions.find(v => v.id === versionId) : null;
+        if (!target) fail('找不到指定的草稿历史版本。', 404);
+        if (item.body.trim() && (item.title !== target.title || item.body !== target.body)) {
+          const newest = item.versions[0];
+          if (!newest || newest.title !== item.title || newest.body !== item.body) {
+            item.versions.unshift({
+              id: id(),
+              revision: item.revision,
+              title: item.title,
+              body: item.body,
+              source: 'restore',
+              note: `恢复到第 ${target.revision} 版前自动保留`,
+              savedAt: now(),
+            });
+            item.versions = item.versions.slice(0, 10);
+          }
+        }
+        item.title = target.title;
+        item.body = target.body;
+        item.revision += 1;
+        item.review = null;
+        item.status = 'draft';
+        event(state, 'restore', `已将「${item.title}」恢复至历史第 ${target.revision} 版快照（当前升为第 ${item.revision} 版，需重新检查与确认）。`, maxEvents);
       } else if (method === 'POST' && action === 'review') review(state, item, maxEvents);
       else if (method === 'POST' && action === 'approve') {
         if (item.status !== 'reviewed' || item.review?.revision !== item.revision) fail('请先对当前版本运行内容检查。');
@@ -422,16 +652,15 @@ export function mutate(original, method, path, body = {}, options = {}) {
         event(state, 'approve', `用户已人工确认「${item.title}」第 ${item.revision} 版，尚未发布到平台。`, maxEvents);
       } else if (method === 'POST' && action === 'publish') {
         if (item.status !== 'approved') fail('请先完成检查并人工确认当前版本。');
-        item.publishedUrl = own(body, 'url') && body.url !== undefined && body.url !== null && body.url !== ''
-          ? webUrl(body.url, true)
-          : null;
+        // 全链路统一为免填发布链接：发布不再接收或保存外链，仅保留列兼容
+        item.publishedUrl = null;
         const rawPubTitle = own(body, 'publishedTitle') && body.publishedTitle !== null
           ? text(body.publishedTitle, '实际发布标题', 200, false)
           : '';
         item.publishedTitle = rawPubTitle && rawPubTitle !== item.title ? rawPubTitle : null;
         item.publishedAt = now();
         item.status = 'published';
-        event(state, 'publish', `已标记「${item.publishedTitle || item.title}」为已发布；系统没有向平台发送内容，也未验证链接内容。`, maxEvents);
+        event(state, 'publish', `已标记「${item.publishedTitle || item.title}」为已发布；系统没有向平台发送内容。`, maxEvents);
       } else if (method === 'PATCH' && action === 'published-title') {
         if (item.status !== 'published') fail('仅已发布记录支持设置平台实际发布标题。');
         const nextPubTitle = text(body.publishedTitle ?? '', '平台实际发布标题', 200, false);

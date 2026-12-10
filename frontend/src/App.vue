@@ -18,7 +18,7 @@
         @open-settings="wb.openSettings('profile')"
       />
 
-      <main id="main-content" class="main-content" tabindex="-1" :aria-busy="wb.busy.value ? 'true' : undefined">
+      <main id="main-content" class="main-content" tabindex="-1" :aria-busy="(wb.busy.value || wb.aiTask.active) ? 'true' : undefined">
         <div v-if="wb.bootError.value" id="boot-error" class="ios-card" style="max-width:520px;margin:48px auto;">
           <strong style="font-size:16px;">无法读取工作台数据</strong>
           <p id="boot-error-message" class="muted-label" style="color:#48484a;">{{ wb.bootError.value }}</p>
@@ -34,6 +34,7 @@
           <SourcesPage v-show="wb.page.value === 'sources'" :wb="wb" />
           <PublishPage v-show="wb.page.value === 'publish'" :wb="wb" />
           <ReportPage v-show="wb.page.value === 'report'" :wb="wb" />
+          <DiagnosePage v-show="wb.page.value === 'diagnose'" :wb="wb" />
         </div>
       </main>
     </div>
@@ -77,6 +78,20 @@
       </div>
     </n-modal>
 
+    <div
+      v-if="wb.aiTask.active && wb.page.value !== wb.aiTask.page"
+      id="ai-background-pill"
+      class="ai-bg-pill"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="ai-bg-dot" aria-hidden="true"></span>
+      <span>{{ wb.aiTask.label }}后台运行中（{{ wb.formatElapsed(wb.aiTask.elapsedSec) }}）</span>
+      <n-button size="tiny" type="primary" secondary @click="wb.navigate(wb.aiTask.page)">
+        回到查看
+      </n-button>
+    </div>
+
     <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true">
       <div v-if="wb.toast.message" :key="wb.toast.key" class="ios-toast" :class="{ error: wb.toast.error }">
         {{ wb.toast.message }}
@@ -99,6 +114,7 @@ import StudioPage from './pages/StudioPage.vue';
 import SourcesPage from './pages/SourcesPage.vue';
 import PublishPage from './pages/PublishPage.vue';
 import ReportPage from './pages/ReportPage.vue';
+import DiagnosePage from './pages/DiagnosePage.vue';
 
 const wb = useWorkbench();
 
@@ -109,16 +125,15 @@ async function onHashChange() {
 }
 
 function onWindowFocus() {
-  if (!wb.busy.value) wb.loadConnectionStatus();
+  if (!wb.busy.value && !wb.aiTask.active) wb.loadConnectionStatus();
 }
 
 function onVisibilityChange() {
-  if (document.hidden) wb.aiConnection.invalidate();
-  else if (!wb.busy.value) void wb.loadConnectionStatus();
+  if (!document.hidden && !wb.busy.value && !wb.aiTask.active) void wb.loadConnectionStatus();
 }
 
 function onBeforeUnload(event) {
-  if (wb.busy.value || wb.editorDirty.value || wb.metricsDirty.value || wb.profileDirty.value) {
+  if (wb.busy.value || wb.aiTask.active || wb.editorDirty.value || wb.metricsDirty.value || wb.profileDirty.value) {
     event.preventDefault();
     event.returnValue = '';
   }
@@ -155,6 +170,41 @@ onBeforeUnmount(() => {
   bottom: 24px;
   z-index: 3000;
   pointer-events: none;
+}
+
+.ai-bg-pill {
+  position: fixed;
+  left: 24px;
+  bottom: 24px;
+  z-index: 2990;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px 8px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 36, 66, 0.22);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
+  font-size: 13px;
+  color: #1d1d1f;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-bg-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #ff2442;
+  animation: ai-bg-pulse 1.5s ease-out infinite;
+}
+
+@keyframes ai-bg-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 36, 66, 0.45); }
+  75% { box-shadow: 0 0 0 7px rgba(255, 36, 66, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 36, 66, 0); }
 }
 
 .ios-toast {

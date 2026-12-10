@@ -148,7 +148,7 @@ test('HTTP：完整人工工作流持久化，关闭服务再启动后 state 与
     ['PATCH', '', { title: '持久化测试标题', body: '这是自动测试正文：先写出要做的事情，再拆解下一步，最后记录适用边界；只是测试工作流，不代表真实实验数据，也不声称有自动发布或事实核查能力。' }],
     ['POST', '/review', {}],
     ['POST', '/approve', {}],
-    ['POST', '/publish', { url: 'https://example.com/manual-post' }],
+    ['POST', '/publish', {}],
     ['POST', '/metrics', { views: 100, likes: 10, comments: 5, saves: 5 }],
   ]) {
     response = await write(first, method, `/api/items/${id}${suffix}`, body);
@@ -158,6 +158,7 @@ test('HTTP：完整人工工作流持久化，关闭服务再启动后 state 与
   const saved = response.json;
   assert.equal(saved.profile.name, '隔离测试工作台');
   assert.equal(saved.items[0].status, 'published');
+  assert.equal(saved.items[0].publishedUrl, null);
   assert.deepEqual(saved.items[0].sourceIds, [sourceId]);
   const reportBefore = await request(first, '/api/report');
   assert.equal(reportBefore.status, 200);
@@ -684,23 +685,37 @@ test('HTTP：多渠道接口（保存/同步模型/切换当前模型/清除或�
   const badParam = await write(server, 'POST', '/api/connection/provider', { id: 'Qwen', extraField: true });
   assert.equal(badParam.status, 400);
 
+  const badSelected = await write(server, 'POST', '/api/connection/provider', {
+    id: 'Qwen',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKey: 'sk-qwen-test-secret-0001',
+    selectedModels: [123],
+  });
+  assert.equal(badSelected.status, 400);
+
   const saved = await write(server, 'POST', '/api/connection/provider', {
     id: 'Qwen',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     apiKey: 'sk-qwen-test-secret-0001',
+    selectedModels: ['qwen-max'],
   });
   assert.equal(saved.status, 200);
   assert.equal(saved.json.configured, true);
   assert.equal(saved.json.providerId, 'Qwen');
+  assert.equal(saved.json.model, 'qwen-max');
+  assert.deepEqual(saved.json.providers.find(p => p.id === 'Qwen').selectedModels, ['qwen-max']);
+  assert.deepEqual(saved.json.providers.find(p => p.id === 'Qwen').visibleModels, ['qwen-max']);
   assert.equal(JSON.stringify(saved.json).includes('sk-qwen-test-secret-0001'), false);
 
   const synced = await write(server, 'POST', '/api/connection/provider/sync', { providerId: 'Qwen' });
   assert.equal(synced.status, 200);
   assert.deepEqual(synced.json.observedModelIds, ['qwen-plus', 'qwen-max']);
+  assert.deepEqual(synced.json.providers.find(p => p.id === 'Qwen').visibleModels, ['qwen-max']);
 
   const switched = await write(server, 'POST', '/api/connection/active-model', { providerId: 'Qwen', model: 'qwen-custom-preview' });
   assert.equal(switched.status, 200);
   assert.equal(switched.json.model, 'qwen-custom-preview');
+  assert.ok(switched.json.providers.find(p => p.id === 'Qwen').visibleModels.includes('qwen-custom-preview'));
 
   const cleared = await write(server, 'POST', '/api/connection/provider/delete', { id: 'Qwen', action: 'clearKey' });
   assert.equal(cleared.status, 200);
@@ -737,22 +752,27 @@ test('HTTP：小红书数据预览导入、确认落盘与 AI 复盘诊断接口
                 role: 'assistant',
                 content: JSON.stringify({
                   status: 'diagnosed',
-                  sampleCaveat: '当前样本共 2 篇，不构成因果推论，也不保证后续流量。',
-                  headlineDiagnosis: '封面点击率良好，但尾图涨粉引导不足。',
-                  funnelFindings: [
-                    { stage: '封面点击率', level: 'strength', message: '均高于 15%，标题辨识度不错。' },
-                    { stage: '涨粉效率', level: 'bottleneck', message: '仅 1 个新增关注，建议明确系列预告。' },
+                  directAnswer: '你最近两篇数据里，第一篇展示和浏览更高，主要是标题把具体题型点出来了。',
+                  coreConclusion: '标题得直接写出具体考点和痛点，别只写期数。',
+                  comparisons: [
+                    { label: '标题信息量对比', detail: '专升本积分02 点出了考点，每100次展示约20人点进来看。' },
+                  ],
+                  concreteFixes: [
+                    { area: '标题改写', beforeOrIssue: '期数标题看不出重点', suggestion: '可改为：专升本积分04｜看到这步先换元' },
                   ],
                   nextTopics: [
                     {
                       title: '专升本积分04｜凑微分易错对比卡',
                       angle: '对比错解与正解并测试关注引导尾图',
-                      reason: '基于已有高点击标题模式做 A/B 试验',
+                      reason: '基于已有高点击标题模式做试验',
                       estimatedMinutes: 35,
                       sourceIds: ['src-nonexistent'],
                     },
                   ],
-                  trendHookNotes: '仅保留清晰序号+避坑对比结构。',
+                  suggestedRules: [
+                    { rule: '标题直接点明考点和易错点', evidence: '专升本积分02 点击明显更高', reason: '提升首页点开率' },
+                  ],
+                  staleRuleHints: [],
                 }),
               },
             }],
@@ -817,12 +837,214 @@ test('HTTP：小红书数据预览导入、确认落盘与 AI 复盘诊断接口
   assert.equal(repAfter.funnelTotals.impressions, 1930);
   assert.equal(repAfter.funnelTotals.newFollowers, 1);
 
-  // 5) 执行 AI 复盘诊断（验证参数校验 & 幻觉 sourceId 净化）
+  // 5) 执行 AI 诊断（验证参数校验、诊断记录持久化 & 幻觉 sourceId 净化）
   const badDiag = await write(server, 'POST', '/api/report/ai-diagnose', { badKey: 1 });
   assert.equal(badDiag.status, 400);
-  const diag = await write(server, 'POST', '/api/report/ai-diagnose', { trendHint: '对比句式' });
+  const diag = await write(server, 'POST', '/api/report/ai-diagnose', { question: '为什么第二篇浏览低？' });
   assert.equal(diag.status, 200, JSON.stringify(diag.json));
   assert.equal(chatCalls, 1);
   assert.deepEqual(diag.json.nextTopics[0].sourceIds, []);
   assert.equal(diag.json.nextTopics[0].needsMaterials, true);
+  assert.equal(diag.json.savedRecord.question, '为什么第二篇浏览低？');
+  assert.equal(diag.json.state.diagnoses.length, 1);
+
+  // 6) 经验卡 HTTP 增改开关删接口与诊断记录删除接口
+  const pbCreate = await write(server, 'POST', '/api/playbook', {
+    rule: diag.json.suggestedRules[0].rule,
+    evidence: diag.json.suggestedRules[0].evidence,
+  });
+  assert.equal(pbCreate.status, 200);
+  assert.equal(pbCreate.json.playbook.length, 1);
+  const pbId = pbCreate.json.playbook[0].id;
+  const pbPatch = await write(server, 'PATCH', `/api/playbook/${pbId}`, { enabled: false });
+  assert.equal(pbPatch.status, 200);
+  assert.equal(pbPatch.json.playbook[0].enabled, false);
+  const pbDelete = await write(server, 'DELETE', `/api/playbook/${pbId}`, {});
+  assert.equal(pbDelete.status, 200);
+  assert.equal(pbDelete.json.playbook.length, 0);
+
+  const diagDelete = await write(server, 'DELETE', `/api/report/diagnoses/${diag.json.savedRecord.id}`, {});
+  assert.equal(diagDelete.status, 200);
+  assert.equal(diagDelete.json.diagnoses.length, 0);
+});
+
+test('HTTP：进行中 AI 任务状态感知、残留锁 POST /api/connection/unlock 与防强制清锁拦截', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-lock-unlock-http-'));
+  const dataFile = join(dir, 'workspace.json');
+  const aiDir = join(dir, 'ai');
+  const lockFile = join(aiDir, 'ai-request.lock');
+  let releaseChat = null;
+
+  const mockAi = createAiClient({
+    directory: aiDir,
+    protect: v => `DPAPI:${v}`,
+    unprotect: v => v.replace(/^DPAPI:/, ''),
+    fetchImpl: async url => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/user/balance')) {
+        return { ok: true, status: 200, json: async () => ({ is_available: true, balance_infos: [{ currency: 'CNY', granted_balance: '5.00', topped_up_balance: '0.00' }] }) };
+      }
+      if (parsed.pathname.endsWith('/models')) {
+        return { ok: true, status: 200, json: async () => ({ data: [{ id: 'deepseek-flash' }] }) };
+      }
+      if (parsed.pathname.endsWith('/chat/completions')) {
+        await new Promise(resolve => { releaseChat = resolve; });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ fit: 'recommended', fitReason: '测试通过', evidenceEvaluation: '充足', recommendedTitle: '并发锁定测试选题', recommendedAngle: '角度', matchedSourceIds: [], estimatedMinutes: 30 }) } }],
+            usage: { prompt_tokens: 50, completion_tokens: 50, total_tokens: 100 },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  await mockAi.installKey('sk-lock-unlock-test-000000000001');
+  const server = createApp({ dataFile, aiClient: mockAi });
+  t.after(async () => {
+    if (releaseChat) releaseChat();
+    await closeServer(server);
+    await rm(dir, { recursive: true, force: true });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // 1) 遗留死锁文件 -> availability 识别为 stale 且允许 POST /api/connection/unlock 解锁
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(lockFile, JSON.stringify({ pid: 999999, startedAt: '2026-12-08T00:00:00Z' }));
+  const staleRes = await fetch(`${base}/api/connection/status`).then(r => r.json());
+  assert.equal(staleRes.availability.code, 'request_locked');
+  assert.equal(staleRes.availability.lockInfo?.kind, 'stale');
+  assert.equal(staleRes.availability.lockInfo?.canClear, true);
+
+  const unlocked = await write(server, 'POST', '/api/connection/unlock', {});
+  assert.equal(unlocked.status, 200);
+  assert.equal(unlocked.json.availability.canGenerateDraft, true);
+
+  // 2) 进行中任务 -> GET /api/connection/status 识别为 active，且拒绝强制解锁 (409)
+  const pendingEval = write(server, 'POST', '/api/plan/evaluate-idea', { idea: '测试并发活跃状态识别' });
+  while (!releaseChat) await new Promise(r => setTimeout(r, 10));
+  const activeRes = await fetch(`${base}/api/connection/status`).then(r => r.json());
+  assert.equal(activeRes.availability.code, 'request_locked');
+  assert.equal(activeRes.availability.lockInfo?.kind, 'active');
+  assert.equal(activeRes.availability.lockInfo?.page, 'idea');
+  assert.equal(activeRes.availability.lockInfo?.canClear, false);
+
+  const denyUnlock = await write(server, 'POST', '/api/connection/unlock', {});
+  assert.equal(denyUnlock.status, 409);
+
+  releaseChat();
+  const evalDone = await pendingEval;
+  assert.equal(evalDone.status, 200);
+  const readyAgain = await fetch(`${base}/api/connection/status`).then(r => r.json());
+  assert.equal(readyAgain.availability.canGenerateDraft, true);
+});
+
+test('HTTP：GET /api/connection/logs 运行记录、POST /api/items/:id/ai-refine 局部微调与历史版本恢复闭环', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-refine-logs-http-'));
+  const dataFile = join(dir, 'workspace.json');
+  const aiDir = join(dir, 'ai');
+  let refineCalls = 0;
+
+  const mockAi = createAiClient({
+    directory: aiDir,
+    protect: v => `DPAPI:${v}`,
+    unprotect: v => v.replace(/^DPAPI:/, ''),
+    fetchImpl: async url => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/user/balance')) {
+        return { ok: true, status: 200, json: async () => ({ is_available: true, balance_infos: [{ currency: 'CNY', granted_balance: '5.00', topped_up_balance: '0.00' }] }) };
+      }
+      if (parsed.pathname.endsWith('/models')) {
+        return { ok: true, status: 200, json: async () => ({ data: [{ id: 'deepseek-flash' }] }) };
+      }
+      if (parsed.pathname.endsWith('/chat/completions')) {
+        refineCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{
+              finish_reason: 'stop',
+              message: {
+                role: 'assistant',
+                content: JSON.stringify({
+                  status: 'refined',
+                  title: '悬念改写｜三步搞定每周复习节奏',
+                  body: '每次做周计划都半途而废？其实不是你不够自律，而是把所有事都堆成了高优先级。先把本周任务分成必须完成、可以推进和暂缓三类，再只给必须完成项安排固定时段。'.repeat(2),
+                  changeSummary: '开头改成痛点提问，保留了三分类执行方法。',
+                }),
+              },
+            }],
+            usage: { prompt_tokens: 180, completion_tokens: 120, total_tokens: 300 },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  await mockAi.installKey('sk-refine-logs-test-0000000001');
+  const server = createApp({ dataFile, aiClient: mockAi });
+  t.after(async () => {
+    await closeServer(server);
+    await rm(dir, { recursive: true, force: true });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // 1) 创建选题并保存初稿
+  const plannedRes = await write(server, 'POST', '/api/plan', { count: 1 });
+  assert.equal(plannedRes.status, 200);
+  const itemId = plannedRes.json.items[0].id;
+  const origBody = '先列出本周所有学习任务，按轻重缓急分为必须完成、可以推进和暂缓三类，每天只专注完成最关键的两项并复盘。'.repeat(2);
+  const patched = await write(server, 'PATCH', `/api/items/${itemId}`, { title: '原稿标题', body: origBody });
+  assert.equal(patched.status, 200);
+  const rev1 = patched.json.items[0].revision;
+
+  // 2) 过期 expectedRevision 返回 409 且不发起模型调用
+  const staleRefine = await write(server, 'POST', `/api/items/${itemId}/ai-refine`, {
+    instruction: '开头更有悬念',
+    expectedRevision: rev1 - 1,
+  });
+  assert.equal(staleRefine.status, 409);
+  assert.equal(refineCalls, 0);
+
+  // 3) 正常发起 AI 局部微调 -> 更新草稿、自动保留原稿快照、记录事件
+  const refined = await write(server, 'POST', `/api/items/${itemId}/ai-refine`, {
+    instruction: '开头更有悬念',
+    expectedRevision: rev1,
+  });
+  assert.equal(refined.status, 200);
+  assert.equal(refineCalls, 1);
+  assert.match(refined.json.changeSummary, /痛点提问/);
+  const updatedItem = refined.json.state.items.find(i => i.id === itemId);
+  assert.equal(updatedItem.title, '悬念改写｜三步搞定每周复习节奏');
+  assert.equal(updatedItem.versions.length, 1);
+  assert.equal(updatedItem.versions[0].title, '原稿标题');
+  assert.equal(updatedItem.versions[0].source, 'ai-refine');
+
+  // 4) 查询 GET /api/connection/logs 验证运行记录与筛选参数校验
+  const logsRes = await fetch(`${base}/api/connection/logs?limit=20&status=success`).then(r => r.json());
+  assert.equal(logsRes.logs.length, 1);
+  assert.equal(logsRes.logs[0].taskLabel, 'AI 局部微调');
+  assert.equal(logsRes.logs[0].totalTokens, 300);
+  assert.equal(logsRes.summary.todayAttempts, 1);
+  assert.ok(!JSON.stringify(logsRes).includes('sk-refine-logs-test'));
+
+  const badLogParam = await fetch(`${base}/api/connection/logs?limit=999`);
+  assert.equal(badLogParam.status, 400);
+
+  // 5) 通过 HTTP 恢复到微调前的历史版本
+  const restoreRes = await write(server, 'POST', `/api/items/${itemId}/restore-version`, {
+    versionId: updatedItem.versions[0].id,
+    expectedRevision: updatedItem.revision,
+  });
+  assert.equal(restoreRes.status, 200);
+  const restoredItem = restoreRes.json.items.find(i => i.id === itemId);
+  assert.equal(restoredItem.title, '原稿标题');
+  assert.equal(restoredItem.body, origBody);
+  assert.equal(restoredItem.versions.length, 2);
+  assert.equal(restoredItem.versions[0].source, 'restore');
 });

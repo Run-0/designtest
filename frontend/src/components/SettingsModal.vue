@@ -34,6 +34,15 @@
             <span>AI 模型与连接</span>
           </button>
           <button
+            id="settings-tab-logs"
+            type="button"
+            class="settings-nav-btn"
+            :class="{ active: activeTab === 'logs' }"
+            @click="switchTab('logs')"
+          >
+            <span>AI 运行记录</span>
+          </button>
+          <button
             id="settings-tab-archived"
             type="button"
             class="settings-nav-btn"
@@ -88,6 +97,78 @@
                 </n-button>
               </div>
             </form>
+
+            <div id="settings-playbook-section" class="ios-inset-panel" style="margin-top:18px;gap:10px;">
+              <div class="ios-header-row">
+                <strong style="font-size:14px;">账号运营经验卡（Playbook）</strong>
+                <n-tag id="playbook-count-tag" size="small" round :bordered="false">
+                  已启用 {{ enabledPlaybookCount }}/10 · 共 {{ playbookList.length }}/20
+                </n-tag>
+              </div>
+              <p class="muted-label" style="margin:0;">
+                来自「AI 诊断」采纳或手动记下的实战规律，会自动用于「待写选题」「评估新想法」和「AI 起草」（只调标题、开头与互动引导，不会改写资料事实）。
+              </p>
+
+              <form id="add-playbook-form" style="display:flex;flex-direction:column;gap:8px;" @submit.prevent="submitNewPlaybook">
+                <div class="form-two-col">
+                  <n-input
+                    v-model:value="newPlaybook.rule"
+                    size="small"
+                    placeholder="经验规则（如：标题直接点明易错点+题型，≤120字）"
+                    :input-props="{ id: 'new-playbook-rule', maxlength: 120 }"
+                    :disabled="wb.busy.value"
+                  />
+                  <n-input
+                    v-model:value="newPlaybook.evidence"
+                    size="small"
+                    placeholder="依据或备注（选填，≤160字）"
+                    :input-props="{ id: 'new-playbook-evidence', maxlength: 160 }"
+                    :disabled="wb.busy.value"
+                  />
+                </div>
+                <div>
+                  <n-button id="add-playbook-btn" attr-type="submit" size="small" secondary :disabled="wb.busy.value || !newPlaybook.rule.trim()">
+                    + 添加经验卡
+                  </n-button>
+                </div>
+              </form>
+
+              <p v-if="playbookError" id="playbook-error" class="form-error" role="alert" style="margin:0;">{{ playbookError }}</p>
+
+              <div id="settings-playbook-list" class="ios-list" style="margin-top:4px;">
+                <p v-if="!playbookList.length" class="muted-label" style="margin:4px 0;">
+                  暂无经验卡，可在「AI 诊断」里点采纳，或直接在上方手动添加。
+                </p>
+                <div v-for="entry in playbookList" :key="entry.id" class="ios-row-col playbook-item-row" style="gap:8px;padding:10px 12px;">
+                  <div class="ios-header-row" style="gap:8px;">
+                    <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+                      <n-switch
+                        :value="entry.enabled"
+                        size="small"
+                        :disabled="wb.busy.value"
+                        @update:value="val => togglePlaybookEnabled(entry, val)"
+                      />
+                      <span :style="{ fontWeight: 500, fontSize: '13.5px', color: entry.enabled ? '#1d1d1f' : '#8e8e93' }">
+                        {{ entry.rule }}
+                      </span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                      <n-button size="tiny" quaternary :disabled="wb.busy.value" @click="startEditPlaybook(entry)">修改</n-button>
+                      <n-button size="tiny" quaternary type="error" :disabled="wb.busy.value" @click="removePlaybook(entry)">删除</n-button>
+                    </div>
+                  </div>
+                  <p v-if="entry.evidence" class="muted-label" style="margin:0;font-size:12px;">依据：{{ entry.evidence }}</p>
+                  <form v-if="editingPlaybookId === entry.id" style="display:flex;flex-direction:column;gap:6px;margin-top:4px;" @submit.prevent="saveEditPlaybook(entry)">
+                    <n-input v-model:value="editingPlaybookDraft.rule" size="small" :input-props="{ maxlength: 120 }" :disabled="wb.busy.value" />
+                    <n-input v-model:value="editingPlaybookDraft.evidence" size="small" placeholder="依据说明（选填）" :input-props="{ maxlength: 160 }" :disabled="wb.busy.value" />
+                    <div style="display:flex;gap:6px;">
+                      <n-button attr-type="submit" size="tiny" type="primary" :disabled="wb.busy.value">保存修改</n-button>
+                      <n-button size="tiny" quaternary :disabled="wb.busy.value" @click="editingPlaybookId = ''">取消</n-button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- 2. AI 模型与连接 -->
@@ -110,8 +191,12 @@
                   :max="1000"
                   :step="1"
                   size="small"
+                  :placeholder="dailyUnlimited ? '不限制' : '输入上限'"
                   :disabled="wb.busy.value || dailyUnlimited"
                   style="width:118px;"
+                  @focus="onGuardInputFocus"
+                  @blur="onGuardInputBlur"
+                  @keydown.enter.prevent="commitGuardInput()"
                 />
                 <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:#48484a;">
                   <n-switch
@@ -134,10 +219,11 @@
                   应用
                 </n-button>
               </div>
+              <p v-if="guardFeedback && !guardError" id="guard-feedback" style="font-size:12px;color:#18a058;margin:2px 0 0;">{{ guardFeedback }}</p>
               <p v-if="guardError" id="guard-error" class="form-error" role="alert">{{ guardError }}</p>
             </div>
 
-            <form id="ai-key-form" style="display:flex;flex-direction:column;gap:14px;" @submit.prevent="submitProvider(true)">
+            <form id="ai-key-form" style="display:flex;flex-direction:column;gap:14px;" @submit.prevent="submitProvider(true, false, 'save')">
               <div>
                 <div class="ios-header-row" style="margin-bottom:6px;">
                   <label for="ai-provider-select" style="font-size:13.5px;font-weight:500;">供应商渠道</label>
@@ -257,18 +343,263 @@
                 <p class="muted-label" style="margin-top:4px;">{{ apiKeyHelperText }}</p>
               </div>
 
-              <p v-if="aiError" id="ai-key-feedback" class="form-error" role="alert">{{ aiError }}</p>
+              <div>
+                <div class="ios-header-row" style="margin-bottom:6px;">
+                  <label for="model-visibility-trigger" style="font-size:13.5px;font-weight:500;">选择出现在工作区的模型</label>
+                  <span style="font-size:12px;color:#636366;">{{ modelCountLabel }}</span>
+                </div>
+                <n-popover
+                  v-model:show="modelPopoverOpen"
+                  trigger="click"
+                  placement="top-start"
+                  :flip="true"
+                  :width="440"
+                  :show-arrow="false"
+                  @update:show="onModelPopoverToggle"
+                >
+                  <template #trigger>
+                    <button
+                      id="model-visibility-trigger"
+                      type="button"
+                      class="model-picker-trigger"
+                      :disabled="wb.busy.value"
+                    >
+                      <span class="model-picker-trigger-text">{{ modelTriggerSummary }}</span>
+                      <span class="model-picker-caret" aria-hidden="true">▾</span>
+                    </button>
+                  </template>
+                  <div id="model-visibility-panel" class="model-picker-panel">
+                    <div class="model-picker-toolbar">
+                      <n-input
+                        v-if="catalogModelsDraft.length > 5"
+                        v-model:value="modelSearchQuery"
+                        size="small"
+                        clearable
+                        placeholder="搜索模型名称..."
+                        :input-props="{ id: 'model-visibility-search' }"
+                      />
+                      <div class="model-picker-all-row">
+                        <n-checkbox
+                          id="model-select-all-checkbox"
+                          :checked="allModelsChecked"
+                          :indeterminate="someModelsChecked"
+                          :disabled="!catalogModelsDraft.length"
+                          @update:checked="toggleSelectAllModels"
+                        >
+                          全选
+                        </n-checkbox>
+                        <span class="muted-label" style="font-size:12px;">
+                          已选 {{ checkedModelsList.length }} / {{ catalogModelsDraft.length }}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div v-if="filteredCatalogModels.length" class="model-picker-list">
+                      <div
+                        v-for="modelId in filteredCatalogModels"
+                        :key="modelId"
+                        class="model-picker-item"
+                      >
+                        <n-checkbox
+                          :checked="effectiveSelectedSet.has(modelId)"
+                          style="flex:1;"
+                          @update:checked="checked => toggleSingleModel(modelId, checked)"
+                        >
+                          <span class="model-picker-id">{{ modelId }}</span>
+                        </n-checkbox>
+                        <n-tag
+                          v-if="isModelActiveInWorkspace(modelId)"
+                          size="tiny"
+                          type="info"
+                          round
+                          :bordered="false"
+                        >
+                          当前使用
+                        </n-tag>
+                        <n-tag
+                          v-else-if="isNonChatModel(modelId)"
+                          size="tiny"
+                          :bordered="false"
+                        >
+                          非对话模型
+                        </n-tag>
+                      </div>
+                    </div>
+                    <p v-else class="muted-label" style="margin:8px 0;font-size:12.5px;">
+                      {{ catalogModelsDraft.length ? '没有匹配的模型名称。' : '暂无拉取到的模型，可先点击「测试连通并同步模型」或在下方手动添加。' }}
+                    </p>
+
+                    <div class="model-picker-custom-add">
+                      <n-input
+                        v-model:value="customModelInput"
+                        size="small"
+                        placeholder="手动添加模型 ID，如 mimo-v2.6-flash"
+                        :input-props="{ id: 'custom-model-add-input', maxlength: 120 }"
+                        @keydown.enter.prevent="addCustomModelEntry"
+                      />
+                      <n-button
+                        id="add-custom-model-btn"
+                        size="small"
+                        secondary
+                        :disabled="!customModelInput.trim()"
+                        @click="addCustomModelEntry"
+                      >
+                        添加
+                      </n-button>
+                    </div>
+                  </div>
+                </n-popover>
+                <p class="muted-label" style="margin-top:4px;">
+                  {{ modelSelectionHint || '打勾的模型才会出现在工作区下拉框；不想显示语音/冷门模型时可取消勾选。' }}
+                </p>
+              </div>
+
+              <n-alert
+                v-if="aiError"
+                id="ai-key-feedback"
+                type="error"
+                role="alert"
+                :title="aiFeedback?.title || '操作失败，未覆盖原有配置'"
+                closable
+                @close="clearAiFeedback"
+              >
+                {{ aiError }}
+              </n-alert>
+              <n-alert
+                v-else-if="aiFeedback"
+                id="ai-connect-feedback"
+                :type="aiFeedback.type"
+                :title="aiFeedback.title"
+                closable
+                @close="clearAiFeedback"
+              >
+                {{ aiFeedback.detail }}
+              </n-alert>
 
               <div class="ios-header-row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap;">
                 <n-button id="cancel-ai-key-btn" quaternary @click="cancelAiKey">关闭</n-button>
-                <n-button id="test-sync-provider-btn" secondary :loading="wb.busy.value" :disabled="wb.busy.value" @click="testAndSyncProvider">
+                <n-button id="test-sync-provider-btn" secondary :loading="wb.busy.value && aiPendingAction === 'test'" :disabled="wb.busy.value" @click="testAndSyncProvider">
                   测试连通并同步模型
                 </n-button>
-                <n-button id="save-ai-key-btn" attr-type="submit" type="primary" :loading="wb.busy.value" :disabled="wb.busy.value">
+                <n-button id="save-ai-key-btn" attr-type="submit" type="primary" :loading="wb.busy.value && aiPendingAction === 'save'" :disabled="wb.busy.value">
                   保存渠道设置
                 </n-button>
               </div>
             </form>
+          </div>
+
+          <!-- 2.5 AI 运行记录 -->
+          <div v-show="activeTab === 'logs'" id="settings-pane-logs" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="usage-summary-grid">
+              <div class="usage-stat-card">
+                <span class="usage-stat-label">今日估算消费</span>
+                <strong id="logs-today-spent" class="usage-stat-value">{{ formatUsageCost(logsSummary?.todaySpentCny) }}</strong>
+              </div>
+              <div class="usage-stat-card">
+                <span class="usage-stat-label">今日调用次数</span>
+                <strong id="logs-today-attempts" class="usage-stat-value">{{ formatNumber(logsSummary?.todayAttempts || 0) }} 次</strong>
+              </div>
+              <div class="usage-stat-card">
+                <span class="usage-stat-label">累计估算消费</span>
+                <strong id="logs-total-spent" class="usage-stat-value">{{ formatUsageCost(logsSummary?.totalSpentCny) }}</strong>
+              </div>
+              <div class="usage-stat-card">
+                <span class="usage-stat-label">累计 Token 消耗</span>
+                <strong id="logs-total-tokens" class="usage-stat-value">{{ formatNumber(logsSummary?.totalTokens || 0) }}</strong>
+              </div>
+            </div>
+
+            <div class="ios-header-row" style="gap:8px;flex-wrap:wrap;">
+              <div class="logs-filter-group" role="group" aria-label="按状态筛选运行记录">
+                <button
+                  id="logs-filter-all"
+                  type="button"
+                  class="logs-filter-btn"
+                  :class="{ active: wb.usageLogsFilter.value === 'all' }"
+                  :disabled="wb.usageLogsLoading.value"
+                  @click="wb.loadUsageLogs('all')"
+                >
+                  全部
+                </button>
+                <button
+                  id="logs-filter-success"
+                  type="button"
+                  class="logs-filter-btn"
+                  :class="{ active: wb.usageLogsFilter.value === 'success' }"
+                  :disabled="wb.usageLogsLoading.value"
+                  @click="wb.loadUsageLogs('success')"
+                >
+                  仅成功
+                </button>
+                <button
+                  id="logs-filter-failed"
+                  type="button"
+                  class="logs-filter-btn"
+                  :class="{ active: wb.usageLogsFilter.value === 'failed' }"
+                  :disabled="wb.usageLogsLoading.value"
+                  @click="wb.loadUsageLogs('failed')"
+                >
+                  仅失败
+                </button>
+              </div>
+              <n-button
+                id="refresh-ai-logs-btn"
+                size="small"
+                secondary
+                :loading="wb.usageLogsLoading.value"
+                @click="wb.loadUsageLogs(wb.usageLogsFilter.value)"
+              >
+                刷新记录
+              </n-button>
+            </div>
+
+            <p class="muted-label" style="font-size:12px;line-height:1.5;">
+              仅展示最近 50 条本机模型调用记录，不含任何 API Key。估算金额按公开参考费率换算，实际扣费以模型服务商账单为准；失败或中断的调用不计入每日防刷限额。
+            </p>
+
+            <n-alert v-if="wb.usageLogsError.value" type="error" :bordered="false">
+              {{ wb.usageLogsError.value }}
+            </n-alert>
+
+            <div id="ai-usage-logs-list" class="usage-logs-list">
+              <p v-if="wb.usageLogsLoading.value && !wb.usageLogs.value.length" class="muted-label" style="padding:12px 0;">
+                正在加载运行记录…
+              </p>
+              <p v-else-if="!wb.usageLogs.value.length" class="muted-label" style="padding:12px 0;">
+                暂无符合条件的 AI 调用记录。
+              </p>
+              <article v-for="log in wb.usageLogs.value" :key="log.id" class="usage-log-card">
+                <div class="usage-log-head">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <n-tag size="small" round :type="logStatusTagType(log.status)" :bordered="false">
+                      {{ logStatusLabel(log.status) }}
+                    </n-tag>
+                    <strong style="font-size:13.5px;color:#1d1d1f;">{{ log.taskLabel || 'AI 调用' }}</strong>
+                    <span class="usage-log-model">{{ log.provider }} · {{ log.model }}</span>
+                  </div>
+                  <span class="muted-label" style="font-size:12px;">{{ formatDate(log.createdAt) }}</span>
+                </div>
+
+                <div class="usage-log-metrics">
+                  <span>耗时：{{ formatDuration(log.durationMs) }}</span>
+                  <span>Token：输入 {{ formatNumber(log.promptTokens) }} / 输出 {{ formatNumber(log.completionTokens) }}（共 {{ formatNumber(log.totalTokens) }}）</span>
+                  <span>估算：{{ formatUsageCost(log.estimatedCny) }}</span>
+                </div>
+
+                <div v-if="log.errorMessage" class="usage-log-error">
+                  失败原因：{{ log.errorMessage }}
+                </div>
+
+                <details v-if="log.responseShape && (log.responseShape.contentPreview || log.responseShape.finishReason)" class="usage-log-details">
+                  <summary>查看脱敏响应摘要</summary>
+                  <div class="usage-log-shape-meta">
+                    <span v-if="log.responseShape.finishReason">结束状态：{{ log.responseShape.finishReason }}</span>
+                    <span v-if="log.responseShape.toolCalls">工具调用：{{ log.responseShape.toolCalls }} 次</span>
+                  </div>
+                  <pre v-if="log.responseShape.contentPreview" class="usage-log-preview">{{ log.responseShape.contentPreview }}</pre>
+                </details>
+              </article>
+            </div>
           </div>
 
           <!-- 3. 归档管理 -->
@@ -365,9 +696,10 @@
 
 <script setup>
 import { reactive, ref, computed, watch } from 'vue';
-import { NModal, NButton, NTag, NFormItem, NInput, NInputNumber, NSelect, NSwitch } from 'naive-ui';
+import { NModal, NButton, NTag, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NAlert, NCheckbox, NPopover } from 'naive-ui';
 import AppIcon from './AppIcon.vue';
 import { PROVIDER_METAS } from '../theme.js';
+import { formatDate, formatNumber } from '../composables/useWorkbench.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -376,7 +708,14 @@ const props = defineProps({
 const isMultiTenant = computed(() => props.wb.auth?.mode === 'multi_tenant');
 const activeTab = computed(() => props.wb.settingsTab.value);
 const statusView = computed(() => props.wb.connectionView.value || { reason: '', usageSummary: null });
+const logsSummary = computed(() => props.wb.usageLogsSummary.value || statusView.value.usageSummary || null);
 const archivedItems = computed(() => (props.wb.state.value?.items || []).filter(i => i.archived));
+const playbookList = computed(() => Array.isArray(props.wb.state.value?.playbook) ? props.wb.state.value.playbook : []);
+const enabledPlaybookCount = computed(() => playbookList.value.filter(p => p.enabled).length);
+const newPlaybook = reactive({ rule: '', evidence: '' });
+const playbookError = ref('');
+const editingPlaybookId = ref('');
+const editingPlaybookDraft = reactive({ rule: '', evidence: '' });
 
 const passwordForm = reactive({
   currentPassword: '',
@@ -406,9 +745,24 @@ const addingCustom = ref(false);
 const customForm = reactive({ name: '', baseUrl: '' });
 const showApiKey = ref(false);
 const aiError = ref('');
-const dailyLimitInput = ref(5);
+const aiFeedback = ref(null);
+const aiPendingAction = ref('');
+const dailyLimitInput = ref(null);
+const lastKnownLimit = ref(5);
 const dailyUnlimited = ref(false);
 const guardError = ref('');
+const guardFeedback = ref('');
+const guardEditing = ref(false);
+let blurGuardTimer = null;
+
+const modelPopoverOpen = ref(false);
+const modelSearchQuery = ref('');
+const customModelInput = ref('');
+const modelSelectionDirty = ref(false);
+const savingModels = ref(false);
+const modelSelectionHint = ref('');
+const catalogModelsDraft = ref([]);
+const selectedModelsDraft = ref(null);
 
 const fallbackProviders = Object.entries(PROVIDER_METAS).map(([id, meta]) => ({
   id,
@@ -427,10 +781,14 @@ const providerList = computed(() => {
   return Array.isArray(fromServer) && fromServer.length ? fromServer : fallbackProviders;
 });
 
-const cleanProviderOptions = computed(() => providerList.value.map(p => ({
-  label: p.name,
-  value: p.id,
-})));
+const cleanProviderOptions = computed(() => providerList.value.map(p => {
+  if (!p.hasKey) return { label: p.name, value: p.id };
+  const visibleLen = Array.isArray(p.visibleModels)
+    ? p.visibleModels.length
+    : (Array.isArray(p.models) ? p.models.length : 0);
+  const suffix = visibleLen > 0 ? `已配密钥 · 工作区显示 ${visibleLen} 个` : '已配密钥 · 已隐藏工作区展示';
+  return { label: `${p.name}（${suffix}）`, value: p.id };
+}));
 
 const currentProvider = computed(() => (
   providerList.value.find(p => p.id === selectedProviderId.value)
@@ -480,6 +838,89 @@ const budgetLine = computed(() => {
     : `每日防刷上限：日上限 ¥${Number(s.dailyLimitCny).toFixed(2)}（北京时间 00:00 自动重置）`;
 });
 
+const effectiveSelectedSet = computed(() => (
+  selectedModelsDraft.value === null ? new Set(catalogModelsDraft.value) : new Set(selectedModelsDraft.value)
+));
+
+const checkedModelsList = computed(() => (
+  catalogModelsDraft.value.filter(m => effectiveSelectedSet.value.has(m))
+));
+
+const allModelsChecked = computed(() => (
+  catalogModelsDraft.value.length > 0 && checkedModelsList.value.length === catalogModelsDraft.value.length
+));
+
+const someModelsChecked = computed(() => (
+  checkedModelsList.value.length > 0 && checkedModelsList.value.length < catalogModelsDraft.value.length
+));
+
+const filteredCatalogModels = computed(() => {
+  const q = modelSearchQuery.value.trim().toLowerCase();
+  if (!q) return catalogModelsDraft.value;
+  return catalogModelsDraft.value.filter(m => m.toLowerCase().includes(q));
+});
+
+const modelCountLabel = computed(() => {
+  if (!catalogModelsDraft.value.length) return '暂未拉取模型';
+  if (savingModels.value) return '正在保存模型选择…';
+  return `工作区显示 ${checkedModelsList.value.length} / ${catalogModelsDraft.value.length} 个`;
+});
+
+const modelTriggerSummary = computed(() => {
+  if (!catalogModelsDraft.value.length) {
+    return '暂未拉取模型（请先测试连通或手动添加）';
+  }
+  if (selectedModelsDraft.value === null || allModelsChecked.value) {
+    return `全部 ${catalogModelsDraft.value.length} 个模型（点击勾选筛选）`;
+  }
+  if (!checkedModelsList.value.length) {
+    return '未勾选模型（工作区下拉框暂隐藏此渠道）';
+  }
+  const preview = checkedModelsList.value.slice(0, 2).join('、');
+  return checkedModelsList.value.length > 2
+    ? `已选 ${checkedModelsList.value.length} 个：${preview}…`
+    : `已选 ${checkedModelsList.value.length} 个：${preview}`;
+});
+
+const NON_CHAT_MODEL_RE = /(?:^|[-_.:/])(asr|tts|voiceclone|voicedesign|embedding|rerank|whisper|dall-e|moderation|realtime|audio|speech|video|image)(?:$|[-_.:/])/i;
+
+function isNonChatModel(modelId) {
+  return NON_CHAT_MODEL_RE.test(String(modelId || ''));
+}
+
+function isModelActiveInWorkspace(modelId) {
+  const data = props.wb.connectionData.value;
+  return Boolean(data?.configured && data.providerId === currentProvider.value.id && data.model === modelId);
+}
+
+function syncModelsDraftFromProvider(provider, { force = true } = {}) {
+  if (!provider) return;
+  if (!force && modelSelectionDirty.value) return;
+  catalogModelsDraft.value = Array.isArray(provider.models) ? [...provider.models] : [];
+  selectedModelsDraft.value = Array.isArray(provider.selectedModels) ? [...provider.selectedModels] : null;
+  modelSelectionDirty.value = false;
+  modelSelectionHint.value = '';
+}
+
+function syncGuardFromSummary(summary) {
+  if (!summary) return;
+  const rawLast = typeof summary.lastDailyLimitCny === 'number' && Number.isFinite(summary.lastDailyLimitCny) && summary.lastDailyLimitCny >= 0.5
+    ? summary.lastDailyLimitCny
+    : null;
+  const currentLimit = typeof summary.dailyLimitCny === 'number' && Number.isFinite(summary.dailyLimitCny) && summary.dailyLimitCny >= 0.5
+    ? summary.dailyLimitCny
+    : null;
+  if (rawLast !== null) {
+    lastKnownLimit.value = rawLast;
+  } else if (currentLimit !== null) {
+    lastKnownLimit.value = currentLimit;
+  }
+  if (!guardEditing.value) {
+    dailyUnlimited.value = Boolean(summary.unlimited);
+    dailyLimitInput.value = summary.unlimited ? null : (currentLimit ?? lastKnownLimit.value);
+  }
+}
+
 function syncProfileFromState() {
   const p = props.wb.state.value?.profile;
   if (!p) return;
@@ -501,26 +942,60 @@ function syncAiFromStatus() {
   if (match) {
     selectedProviderId.value = match.id;
     aiForm.baseUrl = match.baseUrl || '';
+    syncModelsDraftFromProvider(match);
   }
-  const summary = data?.usageSummary;
-  if (summary) {
-    dailyUnlimited.value = Boolean(summary.unlimited);
-    if (typeof summary.dailyLimitCny === 'number') dailyLimitInput.value = summary.dailyLimitCny;
-  }
+  syncGuardFromSummary(data?.usageSummary);
 }
+
+watch(() => props.wb.connectionData.value, data => {
+  if (!data) return;
+  syncGuardFromSummary(data.usageSummary);
+  if (props.wb.settingsOpen.value && !modelSelectionDirty.value) {
+    const match = providerList.value.find(p => p.id === selectedProviderId.value);
+    if (match) syncModelsDraftFromProvider(match, { force: false });
+  }
+});
 
 watch(() => props.wb.settingsOpen.value, open => {
   if (open) {
     syncProfileFromState();
     syncAiFromStatus();
     profileError.value = '';
+    playbookError.value = '';
+    editingPlaybookId.value = '';
     aiError.value = '';
+    aiFeedback.value = null;
     guardError.value = '';
+    guardFeedback.value = '';
+    guardEditing.value = false;
+    modelPopoverOpen.value = false;
+    modelSearchQuery.value = '';
+    customModelInput.value = '';
     passwordError.value = '';
     passwordForm.currentPassword = '';
     passwordForm.newPassword = '';
     passwordForm.confirmPassword = '';
     addingCustom.value = false;
+    if (props.wb.settingsTab.value === 'logs') {
+      void props.wb.loadUsageLogs();
+    }
+  } else {
+    if (blurGuardTimer) {
+      window.clearTimeout(blurGuardTimer);
+      blurGuardTimer = null;
+    }
+    if (isGuardInputDirty() && !props.wb.busy.value) {
+      try {
+        const nextLimit = parseValidDailyLimit(dailyUnlimited.value);
+        void persistGuardRequest(nextLimit, { showToast: false }).catch(() => {});
+      } catch {
+        // 弹窗已关闭时忽略无效未提交草稿数字
+      }
+    }
+    if (modelSelectionDirty.value && !props.wb.busy.value && (currentProvider.value.hasKey || currentProvider.value.noKeyNeeded)) {
+      void persistModelVisibility({ silent: true });
+    }
+    modelPopoverOpen.value = false;
   }
 });
 
@@ -530,7 +1005,42 @@ watch(profileForm, () => {
 
 function switchTab(tab) {
   props.wb.settingsTab.value = tab;
-  if (tab === 'ai') props.wb.loadRemoteBalance();
+  if (tab === 'ai') {
+    syncGuardFromSummary(props.wb.connectionData.value?.usageSummary);
+    props.wb.loadRemoteBalance();
+  } else if (tab === 'logs') {
+    void props.wb.loadUsageLogs();
+  }
+}
+
+function logStatusLabel(status) {
+  if (status === 'success') return '成功';
+  if (status === 'failed') return '失败';
+  return '进行中';
+}
+
+function logStatusTagType(status) {
+  if (status === 'success') return 'success';
+  if (status === 'failed') return 'error';
+  return 'warning';
+}
+
+function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function formatUsageCost(value) {
+  const num = Number(value || 0);
+  if (!Number.isFinite(num) || num <= 0) return '¥0.00';
+  if (num < 0.01) return `¥${num.toFixed(4)}`;
+  return `¥${num.toFixed(2)}`;
+}
+
+function clearAiFeedback() {
+  aiError.value = '';
+  aiFeedback.value = null;
 }
 
 function onProviderChange(nextId) {
@@ -538,7 +1048,11 @@ function onProviderChange(nextId) {
   const found = providerList.value.find(p => p.id === nextId);
   aiForm.baseUrl = found?.baseUrl || '';
   aiForm.apiKey = '';
-  aiError.value = '';
+  modelPopoverOpen.value = false;
+  modelSearchQuery.value = '';
+  customModelInput.value = '';
+  syncModelsDraftFromProvider(found);
+  clearAiFeedback();
 }
 
 function refreshAllAi() {
@@ -567,33 +1081,204 @@ function submitProfile() {
   });
 }
 
-function saveGuard(nextUnlimited = dailyUnlimited.value) {
-  props.wb.runAction(guardError, async () => {
-    const nextLimit = nextUnlimited ? null : Number(dailyLimitInput.value);
-    if (nextLimit !== null && (!Number.isFinite(nextLimit) || nextLimit < 0.5 || nextLimit > 1000)) {
-      throw new Error('每日防刷上限须为 0.5 到 1000 之间的数字。');
-    }
-    await props.wb.request('/api/connection/guard', {
-      method: 'POST',
-      body: { dailyLimitCny: nextLimit },
-    });
-    await props.wb.loadConnectionStatus();
+function parseValidDailyLimit(nextUnlimited) {
+  if (nextUnlimited) return null;
+  const numeric = Number(dailyLimitInput.value);
+  if (dailyLimitInput.value === null || dailyLimitInput.value === '' || !Number.isFinite(numeric) || numeric < 0.5 || numeric > 1000) {
+    throw new Error('每日防刷上限须为 0.5 到 1000 之间的数字。');
+  }
+  return Math.round(numeric * 100) / 100;
+}
+
+async function persistGuardRequest(nextLimit, { showToast = true } = {}) {
+  guardError.value = '';
+  await props.wb.request('/api/connection/guard', {
+    method: 'POST',
+    body: { dailyLimitCny: nextLimit },
+  });
+  await props.wb.loadConnectionStatus();
+  if (nextLimit !== null) {
+    lastKnownLimit.value = nextLimit;
+    dailyLimitInput.value = nextLimit;
+    guardFeedback.value = `已生效：每日上限 ¥${nextLimit.toFixed(2)}（重启后自动保留）`;
+  } else {
+    guardFeedback.value = '已生效：已关闭每日上限（仍保留单次防爆与并发锁）';
+  }
+  if (showToast) {
     props.wb.showToast(nextLimit === null ? '已关闭每日上限（仍保留单次防爆与并发锁）' : `已将每日防刷上限设为 ¥${nextLimit.toFixed(2)}`);
+  }
+}
+
+function isGuardInputDirty() {
+  if (dailyUnlimited.value) return false;
+  const summary = props.wb.connectionData.value?.usageSummary;
+  if (!summary || summary.unlimited) return true;
+  if (dailyLimitInput.value === null || dailyLimitInput.value === '') return false;
+  const rounded = Math.round(Number(dailyLimitInput.value) * 100) / 100;
+  return Number.isFinite(rounded) && rounded !== Number(summary.dailyLimitCny);
+}
+
+function saveGuard(nextUnlimited = dailyUnlimited.value) {
+  if (blurGuardTimer) {
+    window.clearTimeout(blurGuardTimer);
+    blurGuardTimer = null;
+  }
+  guardEditing.value = false;
+  props.wb.runAction(guardError, async () => {
+    const nextLimit = parseValidDailyLimit(nextUnlimited);
+    await persistGuardRequest(nextLimit, { showToast: true });
   });
 }
 
+function commitGuardInput() {
+  if (dailyUnlimited.value) return;
+  saveGuard(false);
+}
+
+function onGuardInputFocus() {
+  guardEditing.value = true;
+  if (blurGuardTimer) {
+    window.clearTimeout(blurGuardTimer);
+    blurGuardTimer = null;
+  }
+}
+
+function onGuardInputBlur() {
+  guardEditing.value = false;
+  if (blurGuardTimer) window.clearTimeout(blurGuardTimer);
+  // 延迟片刻再保存，避免用户在改完数字后立刻点「保存渠道设置」或「应用」时因全局 busy 被吞点击。
+  blurGuardTimer = window.setTimeout(async () => {
+    blurGuardTimer = null;
+    if (props.wb.busy.value || !isGuardInputDirty()) return;
+    try {
+      const nextLimit = parseValidDailyLimit(dailyUnlimited.value);
+      await persistGuardRequest(nextLimit, { showToast: false });
+    } catch (error) {
+      guardError.value = error?.message || '保存每日防刷上限失败。';
+    }
+  }, 160);
+}
+
 function onToggleUnlimited(checked) {
+  if (blurGuardTimer) {
+    window.clearTimeout(blurGuardTimer);
+    blurGuardTimer = null;
+  }
+  guardEditing.value = false;
   dailyUnlimited.value = checked;
+  if (!checked) {
+    const summary = props.wb.connectionData.value?.usageSummary;
+    const restored = (typeof summary?.lastDailyLimitCny === 'number' && summary.lastDailyLimitCny >= 0.5)
+      ? summary.lastDailyLimitCny
+      : (lastKnownLimit.value >= 0.5 ? lastKnownLimit.value : 5);
+    dailyLimitInput.value = restored;
+  } else {
+    dailyLimitInput.value = null;
+  }
   saveGuard(checked);
 }
 
-function submitProvider(syncModels = true, activate = false) {
-  props.wb.runAction(aiError, async () => {
-    const cur = currentProvider.value;
-    const apiKey = aiForm.apiKey.trim();
+function toggleSelectAllModels(checked) {
+  if (!catalogModelsDraft.value.length) return;
+  selectedModelsDraft.value = checked ? [...catalogModelsDraft.value] : [];
+  modelSelectionDirty.value = true;
+  modelSelectionHint.value = '';
+}
+
+function toggleSingleModel(modelId, checked) {
+  const next = new Set(effectiveSelectedSet.value);
+  if (checked) {
+    next.add(modelId);
+  } else {
+    next.delete(modelId);
+  }
+  selectedModelsDraft.value = catalogModelsDraft.value.filter(m => next.has(m));
+  modelSelectionDirty.value = true;
+  modelSelectionHint.value = '';
+}
+
+function addCustomModelEntry() {
+  const clean = customModelInput.value.trim();
+  if (!clean) return;
+  if (clean.length > 120 || /[\0\r\n]/.test(clean)) {
+    aiError.value = '模型 ID 长度须在 1 到 120 个字符内，且不能包含换行。';
+    return;
+  }
+  if (!catalogModelsDraft.value.includes(clean)) {
+    catalogModelsDraft.value = [...catalogModelsDraft.value, clean];
+  }
+  if (Array.isArray(selectedModelsDraft.value) && !selectedModelsDraft.value.includes(clean)) {
+    selectedModelsDraft.value = [...selectedModelsDraft.value, clean];
+  }
+  customModelInput.value = '';
+  modelSelectionDirty.value = true;
+  modelSelectionHint.value = '';
+}
+
+async function persistModelVisibility({ silent = false } = {}) {
+  const cur = currentProvider.value;
+  if (!cur.hasKey && !cur.noKeyNeeded) return;
+  if (!modelSelectionDirty.value || savingModels.value) return;
+  savingModels.value = true;
+  try {
     const res = await props.wb.request('/api/connection/provider', {
       method: 'POST',
       body: {
+        id: cur.id,
+        name: cur.name,
+        baseUrl: aiForm.baseUrl.trim() || cur.baseUrl,
+        custom: cur.custom,
+        noKeyNeeded: cur.noKeyNeeded,
+        syncModels: false,
+        models: catalogModelsDraft.value,
+        selectedModels: selectedModelsDraft.value,
+      },
+    });
+    await props.wb.loadConnectionStatus();
+    const updatedProvider = res?.providers?.find(p => p.id === (res.savedProviderId || cur.id));
+    if (updatedProvider) {
+      syncModelsDraftFromProvider(updatedProvider, { force: true });
+    } else {
+      modelSelectionDirty.value = false;
+    }
+    const visibleCount = updatedProvider?.visibleModels?.length ?? checkedModelsList.value.length;
+    modelSelectionHint.value = `已保存工作区可见模型（${visibleCount} / ${catalogModelsDraft.value.length} 个）`;
+    if (!silent) props.wb.showToast(modelSelectionHint.value);
+  } catch (error) {
+    aiError.value = error?.message || '保存可见模型失败。';
+  } finally {
+    savingModels.value = false;
+  }
+}
+
+function onModelPopoverToggle(show) {
+  if (show) {
+    modelSearchQuery.value = '';
+    return;
+  }
+  if (modelSelectionDirty.value && !props.wb.busy.value && (currentProvider.value.hasKey || currentProvider.value.noKeyNeeded)) {
+    void persistModelVisibility({ silent: true });
+  }
+}
+
+function submitProvider(syncModels = true, activate = false, mode = syncModels ? 'test' : 'save') {
+  if (blurGuardTimer) {
+    window.clearTimeout(blurGuardTimer);
+    blurGuardTimer = null;
+  }
+  guardEditing.value = false;
+  aiPendingAction.value = mode;
+  clearAiFeedback();
+  props.wb.runAction(aiError, async () => {
+    const startedAt = performance.now();
+    try {
+      if (isGuardInputDirty()) {
+        const nextLimit = parseValidDailyLimit(dailyUnlimited.value);
+        await persistGuardRequest(nextLimit, { showToast: false });
+      }
+      const cur = currentProvider.value;
+      const apiKey = aiForm.apiKey.trim();
+      const payload = {
         id: cur.id,
         name: cur.name,
         baseUrl: aiForm.baseUrl.trim(),
@@ -602,24 +1287,67 @@ function submitProvider(syncModels = true, activate = false) {
         noKeyNeeded: cur.noKeyNeeded,
         syncModels,
         activate,
-      },
-    });
-    aiForm.apiKey = '';
-    await props.wb.loadConnectionStatus();
-    props.wb.loadRemoteBalance();
-    const count = Array.isArray(res?.observedModelIds) ? res.observedModelIds.length : 0;
-    if (res?.syncWarning) {
-      props.wb.showToast(res.syncWarning);
-    } else if (count) {
-      props.wb.showToast(`已保存「${cur.name}」，并同步 ${count} 个可用模型`);
-    } else {
-      props.wb.showToast(`已保存「${cur.name}」配置`);
+      };
+      if (catalogModelsDraft.value.length && (modelSelectionDirty.value || !syncModels)) {
+        payload.models = catalogModelsDraft.value;
+      }
+      if (selectedModelsDraft.value !== null) {
+        payload.selectedModels = selectedModelsDraft.value;
+      }
+      const res = await props.wb.request('/api/connection/provider', {
+        method: 'POST',
+        body: payload,
+      });
+      const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
+      aiForm.apiKey = '';
+      await props.wb.loadConnectionStatus();
+      props.wb.loadRemoteBalance();
+      const updatedProvider = res?.providers?.find(p => p.id === (res.savedProviderId || cur.id));
+      if (updatedProvider) syncModelsDraftFromProvider(updatedProvider, { force: true });
+
+      const count = Array.isArray(res?.observedModelIds) ? res.observedModelIds.length : 0;
+      const visibleCount = updatedProvider?.visibleModels?.length ?? updatedProvider?.models?.length ?? 0;
+      const balanceNote = typeof res?.verifiedBalance === 'number'
+        ? `（官网余额 ¥${Number(res.verifiedBalance).toFixed(2)}）`
+        : '';
+
+      if (res?.syncWarning) {
+        aiFeedback.value = {
+          type: 'warning',
+          title: `渠道「${cur.name}」配置已保存（${elapsedMs}ms），但未拉取到模型列表`,
+          detail: res.syncWarning,
+        };
+        props.wb.showToast(res.syncWarning);
+      } else if (count > 0) {
+        aiFeedback.value = {
+          type: 'success',
+          title: `连通测试成功（${elapsedMs}ms）· 「${cur.name}」已就绪`,
+          detail: `已从接口同步 ${count} 个模型${balanceNote}；当前工作区可见 ${visibleCount} 个模型（可在上方复选框筛选）。`,
+        };
+        props.wb.showToast(`连通成功，已同步 ${count} 个模型`);
+      } else {
+        aiFeedback.value = {
+          type: 'success',
+          title: `「${cur.name}」配置已保存（${elapsedMs}ms）`,
+          detail: `凭据与接口配置已生效${balanceNote}，当前工作区可见 ${visibleCount} 个模型。`,
+        };
+        props.wb.showToast(`已保存「${cur.name}」配置`);
+      }
+    } catch (error) {
+      aiFeedback.value = {
+        type: 'error',
+        title: mode === 'test' ? '连通测试失败，未覆盖原有配置' : '保存渠道配置失败',
+        detail: error?.message || '请检查接口地址与 API Key 后重试。',
+      };
+      throw error;
+    } finally {
+      aiPendingAction.value = '';
     }
   });
 }
 
 function testAndSyncProvider() {
-  submitProvider(true, false);
+  submitProvider(true, false, 'test');
 }
 
 function createCustomProvider() {
@@ -707,8 +1435,12 @@ function submitPasswordChange() {
 }
 
 function cancelAiKey() {
+  if (modelSelectionDirty.value && (currentProvider.value.hasKey || currentProvider.value.noKeyNeeded)) {
+    void persistModelVisibility({ silent: true });
+  }
+  modelPopoverOpen.value = false;
   aiForm.apiKey = '';
-  aiError.value = '';
+  clearAiFeedback();
   props.wb.closeSettings();
 }
 
@@ -716,6 +1448,55 @@ function unarchiveItem(item) {
   props.wb.runAction(null, async () => {
     await props.wb.writeState(`/api/items/${encodeURIComponent(item.id)}/unarchive`, 'POST', {}, { editorRefresh: true });
     props.wb.showToast('已恢复到待写选题');
+  });
+}
+
+function submitNewPlaybook() {
+  const rule = newPlaybook.rule.trim();
+  if (!rule) return;
+  props.wb.runAction(playbookError, async () => {
+    await props.wb.writeState('/api/playbook', 'POST', {
+      rule,
+      evidence: newPlaybook.evidence.trim(),
+    });
+    newPlaybook.rule = '';
+    newPlaybook.evidence = '';
+    props.wb.showToast('已添加账号运营经验卡');
+  });
+}
+
+function togglePlaybookEnabled(entry, nextEnabled) {
+  props.wb.runAction(playbookError, async () => {
+    await props.wb.writeState(`/api/playbook/${encodeURIComponent(entry.id)}`, 'PATCH', {
+      enabled: Boolean(nextEnabled),
+    });
+    props.wb.showToast(nextEnabled ? '已启用该经验卡' : '已停用该经验卡');
+  });
+}
+
+function startEditPlaybook(entry) {
+  editingPlaybookId.value = entry.id;
+  editingPlaybookDraft.rule = entry.rule || '';
+  editingPlaybookDraft.evidence = entry.evidence || '';
+  playbookError.value = '';
+}
+
+function saveEditPlaybook(entry) {
+  props.wb.runAction(playbookError, async () => {
+    await props.wb.writeState(`/api/playbook/${encodeURIComponent(entry.id)}`, 'PATCH', {
+      rule: editingPlaybookDraft.rule.trim(),
+      evidence: editingPlaybookDraft.evidence.trim(),
+    });
+    editingPlaybookId.value = '';
+    props.wb.showToast('经验卡已更新');
+  });
+}
+
+function removePlaybook(entry) {
+  props.wb.runAction(playbookError, async () => {
+    await props.wb.writeState(`/api/playbook/${encodeURIComponent(entry.id)}`, 'DELETE', {});
+    if (editingPlaybookId.value === entry.id) editingPlaybookId.value = '';
+    props.wb.showToast('已删除经验卡');
   });
 }
 
@@ -773,5 +1554,252 @@ async function deleteArchivedItem(item) {
 .inline-text-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.model-picker-trigger {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  background: #ffffff;
+  color: #1c1c1e;
+  font-size: 13.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.model-picker-trigger:hover:not(:disabled) {
+  border-color: #2080f0;
+}
+
+.model-picker-trigger:focus-visible {
+  outline: none;
+  border-color: #2080f0;
+  box-shadow: 0 0 0 2px rgba(32, 128, 240, 0.16);
+}
+
+.model-picker-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.model-picker-trigger-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-picker-caret {
+  color: #8e8e93;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.model-picker-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: calc(100vw - 48px);
+  max-height: min(320px, 60vh);
+}
+
+.model-picker-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  flex-shrink: 0;
+}
+
+.model-picker-all-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px;
+}
+
+.model-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 170px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.model-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.model-picker-item:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.model-picker-id {
+  font-size: 13px;
+  color: #1c1c1e;
+  word-break: break-all;
+}
+
+.model-picker-custom-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+  flex-shrink: 0;
+}
+
+.usage-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.usage-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(118, 118, 128, 0.07);
+}
+
+.usage-stat-label {
+  font-size: 12px;
+  color: #6e6e73;
+}
+
+.usage-stat-value {
+  font-size: 17px;
+  font-weight: 650;
+  color: #1d1d1f;
+  font-variant-numeric: tabular-nums;
+}
+
+.logs-filter-group {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(118, 118, 128, 0.12);
+  gap: 2px;
+}
+
+.logs-filter-btn {
+  border: none;
+  background: transparent;
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: #6e6e73;
+  cursor: pointer;
+}
+
+.logs-filter-btn.active {
+  background: #ffffff;
+  color: #1d1d1f;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.usage-logs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.usage-log-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.usage-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.usage-log-model {
+  font-size: 12px;
+  color: #6e6e73;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(118, 118, 128, 0.1);
+}
+
+.usage-log-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12.5px;
+  color: #48484a;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-log-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.08);
+  color: #b91c1c;
+  font-size: 12.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.usage-log-details {
+  font-size: 12.5px;
+  color: #48484a;
+}
+
+.usage-log-details summary {
+  cursor: pointer;
+  color: #007aff;
+  user-select: none;
+}
+
+.usage-log-shape-meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #6e6e73;
+}
+
+.usage-log-preview {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(118, 118, 128, 0.08);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
 }
 </style>

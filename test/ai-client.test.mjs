@@ -379,3 +379,115 @@ test('多供应商渠道管理：独立 DPAPI 存档互不覆盖、改 URL 免�
   assert.equal(afterClearDs.providers.find(p => p.id === 'DeepSeek').hasKey, false);
   assert.equal(afterClearDs.configured, true, '清除 DeepSeek 后应保留其他已就绪渠道');
 });
+
+test('内置小米 MiMo 渠道、工作区可见模型勾选与每日上限记忆跨重启持久化', async t => {
+  const requests = [];
+  let mimoCatalog = ['mimo-v2.5-asr', 'mimo-v2.5-tts', 'mimo-v2.6-flash', 'mimo-v2.6-pro'];
+  const directory = mkdtempSync(join(tmpdir(), 'ai-mimo-models-test-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const clientOpts = {
+    directory,
+    clock: () => NOW,
+    protect: v => `ENC:${v}`,
+    unprotect: v => v.replace(/^ENC:/, ''),
+    fetchImpl: async url => {
+      requests.push(url);
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/models')) {
+        return response({ data: mimoCatalog.map(id => ({ id })) });
+      }
+      return response({}, 404);
+    },
+  };
+
+  const client = createAiClient(clientOpts);
+  const presetMimo = client.status().providers.find(p => p.id === 'MiMo');
+  assert.equal(presetMimo?.name, '小米 MiMo');
+  assert.equal(presetMimo?.baseUrl, 'https://api.xiaomimimo.com/v1');
+
+  // 保存 MiMo 并筛选只显示文本对话模型
+  const synced = await client.saveProvider({
+    id: 'MiMo',
+    baseUrl: 'https://api.xiaomimimo.com/v1',
+    apiKey: 'sk-mimo-test-secret-0001',
+    activate: true,
+    selectedModels: ['mimo-v2.6-flash', 'mimo-v2.6-pro'],
+  });
+  const mimoAfter = synced.providers.find(p => p.id === 'MiMo');
+  assert.deepEqual(mimoAfter.models, mimoCatalog);
+  assert.deepEqual(mimoAfter.selectedModels, ['mimo-v2.6-flash', 'mimo-v2.6-pro']);
+  assert.deepEqual(mimoAfter.visibleModels, ['mimo-v2.6-flash', 'mimo-v2.6-pro']);
+  assert.equal(synced.model, 'mimo-v2.6-flash');
+
+  // 后续重新拉取 /models（即使远端又加了新语音模型），用户已勾选的模型仍保留
+  mimoCatalog = ['mimo-v2.5-asr', 'mimo-v2.5-tts', 'mimo-v2.6-flash', 'mimo-v2.6-pro', 'mimo-v2.6-tts-new'];
+  const resynced = await client.syncProviderModels('MiMo');
+  assert.deepEqual(resynced.providers.find(p => p.id === 'MiMo').selectedModels, ['mimo-v2.6-flash', 'mimo-v2.6-pro']);
+
+  // 每日上限 28 -> 不限制(null) -> 重启后仍记得 lastDailyLimitCny = 28
+  client.updateGuard({ dailyLimitCny: 28 });
+  const guardUnlimited = client.updateGuard({ dailyLimitCny: null });
+  assert.equal(guardUnlimited.usageSummary.dailyLimitCny, null);
+  assert.equal(guardUnlimited.usageSummary.lastDailyLimitCny, 28);
+
+  const reloaded = createAiClient(clientOpts);
+  const reloadedMimo = reloaded.status().providers.find(p => p.id === 'MiMo');
+  assert.deepEqual(reloadedMimo.visibleModels, ['mimo-v2.6-flash', 'mimo-v2.6-pro']);
+  assert.equal(reloaded.status().usageSummary.dailyLimitCny, null);
+  assert.equal(reloaded.status().usageSummary.lastDailyLimitCny, 28);
+
+  // 未显式传 selectedModels 时，同步返回的 asr/tts 等非对话模型应自动默认不勾选
+  const autoFiltered = await reloaded.saveProvider({
+    custom: true,
+    name: 'MIMO自动过滤验证',
+    baseUrl: 'https://relay.example.com/v1',
+    apiKey: 'sk-relay-test-0001',
+  });
+  const relayEntry = autoFiltered.providers.find(p => p.id === autoFiltered.savedProviderId);
+  assert.deepEqual(relayEntry.visibleModels, ['mimo-v2.6-flash', 'mimo-v2.6-pro']);
+});
+
+test('小米 MiMo 非推理型号默认传 thinking:disabled 防止 1600 额度截断，并区分残留锁安全解锁', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'ai-mimo-think-lock-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const lockFile = join(directory, 'ai-request.lock');
+  const bodies = [];
+  const client = createAiClient({
+    directory,
+    clock: () => NOW,
+    protect: v => `ENC:${v}`,
+    unprotect: v => v.replace(/^ENC:/, ''),
+    fetchImpl: async (url, options = {}) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/chat/completions')) {
+        bodies.push(JSON.parse(options.body));
+        return response(result());
+      }
+      return response({}, 404);
+    },
+  });
+
+  await client.saveProvider({
+    id: 'MiMo',
+    baseUrl: 'https://api.xiaomimimo.com/v1',
+    apiKey: 'sk-mimo-disable-think-0001',
+    activate: true,
+    syncModels: false,
+    models: ['mimo-v2.6-flash'],
+  });
+
+  writeFileSync(lockFile, JSON.stringify({ pid: 999999, startedAt: '2026-12-08T00:00:00Z' }));
+  const staleStatus = client.status();
+  assert.equal(staleStatus.availability.code, 'request_locked');
+  assert.equal(staleStatus.availability.lockInfo?.kind, 'stale');
+  assert.equal(staleStatus.availability.lockInfo?.canClear, true);
+
+  const cleared = client.clearStaleLock();
+  assert.equal(cleared.availability.canGenerateDraft, true);
+  assert.equal(existsSync(lockFile), false);
+
+  await client.chat(MESSAGES);
+  const lastBody = bodies.at(-1);
+  assert.equal(lastBody.model, 'mimo-v2.6-flash');
+  assert.deepEqual(lastBody.thinking, { type: 'disabled' });
+});

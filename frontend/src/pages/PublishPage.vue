@@ -95,15 +95,7 @@
             </div>
             <div class="ios-row-meta" style="margin-top:4px;">
               <span>{{ formatDate(item.publishedAt) }}</span>
-              <a
-                v-if="safeUrl(item.publishedUrl)"
-                :href="safeUrl(item.publishedUrl)"
-                class="muted-link"
-                target="_blank"
-                rel="noopener noreferrer"
-                referrerpolicy="no-referrer"
-              >原文链接</a>
-              <span v-else class="muted-label">{{ item.externalRecord ? '平台表导入' : '已手工标记发布' }}</span>
+              <span class="muted-label">{{ item.externalRecord ? '平台表导入' : '已手工标记发布' }}</span>
             </div>
 
             <form
@@ -148,7 +140,7 @@
 <script setup>
 import { reactive, ref, computed } from 'vue';
 import { NTabs, NTab, NTag, NButton, NEmpty } from 'naive-ui';
-import { formatDate, formatNumber, safeUrl, sortNewest } from '../composables/useWorkbench.js';
+import { formatDate, formatNumber, sortNewest } from '../composables/useWorkbench.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },

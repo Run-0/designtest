@@ -7,6 +7,7 @@ import { createAiClient } from '../ai-client.mjs';
 import {
   generateAiDraft,
   generateAiPlan,
+  evaluateInspiration,
   analyzePlanningContext,
   selectMaterials,
   chunkSource,
@@ -14,6 +15,7 @@ import {
   reciprocalRankFusion,
   verifyDraftAgainstSources,
   diagnosePerformanceWithAi,
+  refineAiDraft,
 } from '../ai-workflow.mjs';
 
 // 全部为模拟响应与隔离目录；不调用外部模型、不读取真实数据或凭据。
@@ -775,17 +777,37 @@ test('知识库内容重叠检测与历史覆盖避重：识别跨资料重叠�
   assert.equal(archivedCand.overlapInfo.duplicateRisk, false, '关联已归档草稿的选题不应被判撞车');
 });
 
-test('diagnosePerformanceWithAi：无数据时免费拦截，正常漏斗诊断校验结构与虚构资料拦截', async t => {
+test('diagnosePerformanceWithAi：无数据时免费拦截，时间线+好坏正文对比、大白话结构及旧经验提醒过滤', async t => {
   const f = await fixture(t);
   // 1) 无任何已录入数据时在调用模型前拒绝
   await assert.rejects(
-    diagnosePerformanceWithAi(f.ai, f.state, { trendHint: '参考热点标题' }),
+    diagnosePerformanceWithAi(f.ai, f.state, { question: '为什么最近流量下降？' }),
     /至少 1 条/,
   );
   assert.equal(f.chats.length, 0);
 
-  // 2) 填入真实漏斗样本并校验非法 trendHint 长度
+  // 2) 填入真实样本（含正文开头与一条生效中的旧经验卡）并校验超长问题拦截
   f.state.sources = [{ id: 'src-math', title: '高数错题库', content: '常见换元求导陷阱整理。', kind: 'user' }];
+  f.state.playbook = [
+    {
+      id: 'rule-old-1',
+      rule: '标题一定要写“全网最全干货”',
+      scope: ['planning', 'idea', 'draft'],
+      evidence: '早期猜测',
+      enabled: true,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'rule-disabled-2',
+      rule: '停用中的规则不应发给模型',
+      scope: ['planning', 'idea', 'draft'],
+      evidence: '',
+      enabled: false,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+  ];
   f.state.items = [
     {
       id: 'pub-a',
@@ -794,10 +816,10 @@ test('diagnosePerformanceWithAi：无数据时免费拦截，正常漏斗诊断�
       archived: false,
       noteFormat: '图文',
       publishedAt: '2026-12-04T10:00:54.000Z',
-      publishedUrl: 'https://example.com/1',
+      publishedUrl: null,
       review: { revision: 1, createdAt: '2026-12-04T09:00:00Z', checks: [{ level: 'pass', message: 'ok' }] },
       revision: 1,
-      body: '正文',
+      body: '先说结论：遇到根式换元别急着硬算，先看被积函数里有没有根号套根号。',
       angle: '换元',
       reason: '高频',
       estimatedMinutes: 30,
@@ -853,53 +875,221 @@ test('diagnosePerformanceWithAi：无数据时免费拦截，正常漏斗诊断�
   ];
 
   await assert.rejects(
-    diagnosePerformanceWithAi(f.ai, f.state, { trendHint: '太'.repeat(1205) }),
+    diagnosePerformanceWithAi(f.ai, f.state, { question: '太'.repeat(1205) }),
     /1200 字以内/,
   );
 
   f.replies = [JSON.stringify({
     status: 'diagnosed',
-    sampleCaveat: '当前仅有 2 篇内容样本，不能推断因果，也不能保证涨粉。',
-    headlineDiagnosis: '封面点击率约 15%-20% 表现稳健，但观看时长在 11-16 秒区间，评论互动和涨粉引导有优化空间。',
-    funnelFindings: [
-      { stage: '封面点击率', level: 'strength', message: '专升本积分02 达到 19.9%，说明痛点+编号标题有效。' },
-      { stage: '涨粉效率', level: 'bottleneck', message: '累计观看 479 次仅涨粉 1 人，建议在尾图补充清晰系列关注引导。' },
+    directAnswer: '你最近两篇里，早发的那篇展示和点进来看的人明显更多，不是周末没流量，而是第二篇标题信息太少。',
+    coreConclusion: '标题少了“具体题型+易错点”，让人刷到不知道划不划算点进来看。',
+    comparisons: [
+      { label: '标题抓人度对比', detail: '第一篇点明了“积分02”和具体专题，每100次展示约20人点开；第二篇只写编号太笼统。' },
+      { label: '正文开头风格', detail: '第一篇一上来先甩结论和适用场景，读者更快知道能学到什么。' },
+    ],
+    concreteFixes: [
+      {
+        area: '标题改写',
+        beforeOrIssue: '只写“每日一积03”看不出考什么公式',
+        suggestion: '可改成：\n1）《每日一积03｜分部积分选错 u 就白算？记住这个顺序》\n2）《专升本易错｜看到 x·cos x 先拆谁》',
+      },
+      {
+        area: '结尾互动钩子',
+        beforeOrIssue: '写完答案直接结束，评论区没人接话',
+        suggestion: '在最后补一句：“这道题你卡在换元还是上下限？评论区打个卡我整理下一题。”',
+      },
     ],
     nextTopics: [
       {
         title: '专升本积分04｜换元忘改上下限避坑卡',
-        angle: '延续编号标题钩子，尾图加入明天的每日一积预告和关注指引',
-        reason: '结合 19.9% 高点击题型与低涨粉痛点测试系列连载引导效果',
+        angle: '封面放原题图，开头第一句先点出最常忘改的上下限错法',
+        reason: '结合高点开标题和结尾提问钩子测试留言变化',
         estimatedMinutes: 35,
         sourceIds: ['src-math', 'fake-hallucinated-id'],
       },
       {
         title: '3 步拆解考研定积分对称区间秒杀',
-        angle: '借鉴热点数字步骤钩子对比测试封面 CTR',
+        angle: '先甩结论再分步讲解',
         reason: '目前知识库尚无考研真题原卷，需先补充例题再成稿',
         estimatedMinutes: 40,
         sourceIds: ['another-fake-id'],
       },
     ],
-    trendHookNotes: '可借鉴数字步骤句式，但题目必须出自本地错题库，不得硬蹭无关热点。',
+    suggestedRules: [
+      {
+        rule: '标题必须带上具体题型或易错点，别只写期数编号',
+        evidence: '专升本积分02 点击明显高于只写编号的条目',
+        reason: '让刷到的人一眼看懂能解决哪道题',
+      },
+    ],
+    staleRuleHints: [
+      {
+        ruleId: 'rule-old-1',
+        ruleText: '旧规则',
+        advice: '“全网最全干货”过于空泛，建议改写为具体题型或停用。',
+      },
+      {
+        ruleId: 'fake-rule-id',
+        ruleText: '伪造规则',
+        advice: '应被过滤掉',
+      },
+    ],
   })];
 
-  const diag = await diagnosePerformanceWithAi(f.ai, f.state, { trendHint: '热点句式：3步看懂高数最难陷阱' });
+  const diag = await diagnosePerformanceWithAi(f.ai, f.state, { question: '从周六开始曝光变低怎么办？' });
   assert.equal(f.chats.length, 1);
   assert.ok(Buffer.byteLength(f.chats[0].messages[1].content, 'utf8') < 11000);
   const sent = JSON.parse(f.chats[0].messages[1].content);
-  assert.equal(sent.funnelOverview.measuredCount, 2);
-  assert.equal(sent.funnelOverview.funnelTotals.impressions, 1930);
-  assert.equal(sent.externalTrendHint, '热点句式：3步看懂高数最难陷阱');
+  assert.equal(sent.measuredCount, 2);
+  assert.equal(sent.timelineNotes.length, 2);
+  assert.equal(sent.topNotes[0].openingText.includes('根式换元'), true, '应附带高表现笔记正文开头给模型对比');
+  assert.equal(sent.creatorQuestion, '从周六开始曝光变低怎么办？');
+  assert.equal(sent.activePlaybook.length, 1, '只传启用的经验卡');
+  assert.equal(sent.activePlaybook[0].id, 'rule-old-1');
 
-  assert.equal(diag.funnelFindings.length, 2);
+  assert.equal(diag.comparisons.length, 2);
+  assert.equal(diag.concreteFixes.length, 2);
   assert.equal(diag.nextTopics.length, 2);
   assert.deepEqual(diag.nextTopics[0].sourceIds, ['src-math'], '幻觉 sourceId 必须被严格过滤');
   assert.equal(diag.nextTopics[0].needsMaterials, false);
   assert.deepEqual(diag.nextTopics[1].sourceIds, []);
   assert.equal(diag.nextTopics[1].needsMaterials, true);
+  assert.equal(diag.suggestedRules.length, 1);
+  assert.equal(diag.staleRuleHints.length, 1, '幻觉 ruleId 必须被过滤');
+  assert.equal(diag.staleRuleHints[0].ruleId, 'rule-old-1');
 
   // 3) 非法 JSON 返回安全拒绝
   f.replies = ['not json at all'];
   await assert.rejects(diagnosePerformanceWithAi(f.ai, f.state, {}), /有效 JSON/);
+});
+
+test('accountPlaybook：启用的经验卡自动注入选题规划、灵感评估和起草请求中，且严格受字节上限保护', async t => {
+  const f = await fixture(t);
+  f.state.sources = [{ id: 's1', title: '定积分笔记', content: '区间再现公式：被积函数对称时首尾相加消元。'.repeat(4), kind: 'user' }];
+  f.state.playbook = [
+    {
+      id: 'pb-1',
+      rule: '正文前两句直接给结论和易错点',
+      scope: ['planning', 'idea', 'draft'],
+      evidence: '高收藏篇共通特征',
+      enabled: true,
+      createdAt: '2026-12-08T00:00:00Z',
+      updatedAt: '2026-12-08T00:00:00Z',
+    },
+    {
+      id: 'pb-2',
+      rule: '停用的经验不得注入',
+      scope: ['planning', 'idea', 'draft'],
+      evidence: '',
+      enabled: false,
+      createdAt: '2026-12-08T00:00:00Z',
+      updatedAt: '2026-12-08T00:00:00Z',
+    },
+  ];
+  f.state.items = [{
+    id: 'draft-1',
+    title: '区间再现秒杀技巧',
+    angle: '结合对称区间',
+    reason: '高频题型',
+    estimatedMinutes: 40,
+    status: 'idea',
+    body: '',
+    sourceIds: ['s1'],
+    revision: 0,
+    review: null,
+    publishedUrl: null,
+    publishedAt: null,
+    metrics: null,
+    archived: false,
+    createdAt: '2026-12-08T00:00:00Z',
+    updatedAt: '2026-12-08T00:00:00Z',
+  }];
+
+  f.replies = [
+    JSON.stringify({
+      status: 'plan',
+      reason: '结合经验卡规划',
+      candidates: [{ title: '对称区间求积分别硬算', angle: '按经验卡先给结论', reason: '贴合受众', estimatedMinutes: 35, sourceIds: ['s1'] }],
+    }),
+    JSON.stringify({
+      status: 'evaluated',
+      fit: 'recommended',
+      fitReason: '契合定位',
+      evidenceEvaluation: '资料充分',
+      recommendedTitle: '区间再现一步消元',
+      recommendedAngle: '先给结论再拆步',
+      estimatedMinutes: 35,
+      matchedSourceIds: ['s1'],
+    }),
+    JSON.stringify({
+      status: 'draft',
+      reason: '',
+      missing: [],
+      title: '区间再现一步消元',
+      body: '先说结论：对称区间看到分母对称别硬算，直接套区间再现首尾相加。'.repeat(8),
+      usedSourceIds: ['s1'],
+      citations: [{ ref: 1, chunkId: 'c1', sourceTitle: '定积分笔记', quote: '区间再现公式' }],
+      cautions: ['请核对步骤'],
+    }),
+  ];
+
+  await generateAiPlan(f.ai, f.state, { remainingMinutes: 120, count: 1 });
+  await evaluateInspiration(f.ai, f.state, { idea: '用区间再现讲对称积分' });
+  await generateAiDraft(f.ai, f.state, f.state.items[0]);
+
+  assert.equal(f.chats.length, 3);
+  for (const chat of f.chats) {
+    const payload = JSON.parse(chat.messages[1].content);
+    assert.equal(payload.accountPlaybook.length, 1);
+    assert.equal(payload.accountPlaybook[0].rule, '正文前两句直接给结论和易错点');
+  }
+});
+
+test('refineAiDraft：按指令局部微调正文、传入 taskLabel 与绑定依据，拒绝无效指令与异常输出', async t => {
+  const f = await fixture(t);
+  const item = {
+    id: 'refine-1',
+    title: '每日一积｜区间再现基础题',
+    angle: '拆解换元技巧',
+    reason: '高频题型',
+    estimatedMinutes: 30,
+    status: 'draft',
+    body: '这道定积分看着复杂，其实只要用区间再现把上下限相加，就能把分子的 x 消掉，最后一步算出结果。'.repeat(2),
+    sourceIds: ['a'],
+    revision: 1,
+    review: null,
+    publishedUrl: null,
+    publishedAt: null,
+    metrics: null,
+    archived: false,
+  };
+
+  // 空指令或空正文在调用模型前拒绝
+  await assert.rejects(() => refineAiDraft(f.ai, f.state, item, { instruction: '   ' }), /微调草稿/);
+  await assert.rejects(() => refineAiDraft(f.ai, f.state, { ...item, body: '' }, { instruction: '开头更有悬念' }), /正文为空/);
+  assert.equal(f.chats.length, 0);
+
+  // 正常微调返回结构化结果并透传 taskLabel
+  f.replies = [
+    JSON.stringify({
+      status: 'refined',
+      title: '看见这道定积分别硬算！一步消掉 x 的区间再现法',
+      body: '考试遇到上下限对称、分母藏着三角函数的定积分，90% 的同学都在硬算！其实直接用区间再现把原式首尾相加，分子的 x 一秒消掉，剩下就是一眼看出答案的基础积分。'.repeat(2),
+      changeSummary: '将开头改为考场常见痛点设问，同时完整保留原有解题步骤。',
+    }),
+  ];
+  const res = await refineAiDraft(f.ai, f.state, item, { instruction: '开头更有悬念' });
+  assert.equal(res.title, '看见这道定积分别硬算！一步消掉 x 的区间再现法');
+  assert.match(res.changeSummary, /痛点设问/);
+  assert.equal(f.chats.length, 1);
+  assert.equal(f.chats[0].taskLabel, undefined, 'taskLabel 不应发往外部模型请求体');
+  const logs = f.ai.listUsageLogs({ limit: 5 }).logs;
+  assert.equal(logs[0]?.taskLabel, 'AI 局部微调');
+  const userPayload = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(userPayload.userInstruction, '开头更有悬念');
+  assert.ok(userPayload.referenceAnchors.length >= 1);
+
+  // 模型返回截断或非法的 status 时拒绝
+  f.replies = [JSON.stringify({ status: 'draft', title: '错误状态', body: BODY, changeSummary: '无' })];
+  await assert.rejects(() => refineAiDraft(f.ai, f.state, item, { instruction: '语气更接地气' }), /返回结构无效/);
 });
