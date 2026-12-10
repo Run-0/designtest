@@ -64,7 +64,7 @@
             </div>
 
             <p class="muted-label" style="font-size:12px;line-height:1.5;">
-              仅展示最近 50 条本机模型调用记录，不含任何 API Key。估算金额按公开参考费率换算，实际扣费以模型服务商账单为准；失败或中断的调用不计入每日防刷限额。
+              仅显示最近 50 条调用记录（不含 API Key），估算金额仅供参考。
             </p>
 
             <n-alert v-if="wb.usageLogsError.value" type="error" :bordered="false">
@@ -84,7 +84,7 @@
                     <n-tag size="small" round :type="logStatusTagType(log.status)" :bordered="false">
                       {{ logStatusLabel(log.status) }}
                     </n-tag>
-                    <strong style="font-size:13.5px;color:#1d1d1f;">{{ log.taskLabel || 'AI 调用' }}</strong>
+                    <strong style="font-size:13.5px;color:var(--text-primary);">{{ log.taskLabel || 'AI 调用' }}</strong>
                     <span class="usage-log-model">{{ log.provider }} · {{ log.model }}</span>
                   </div>
                   <span class="muted-label" style="font-size:12px;">{{ formatDate(log.createdAt) }}</span>
@@ -171,18 +171,19 @@ function formatUsageCost(value) {
   gap: 4px;
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(118, 118, 128, 0.07);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
 }
 
 .usage-stat-label {
   font-size: 12px;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 .usage-stat-value {
   font-size: 17px;
   font-weight: 650;
-  color: #1d1d1f;
+  color: var(--text-primary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -190,7 +191,8 @@ function formatUsageCost(value) {
   display: inline-flex;
   padding: 3px;
   border-radius: 10px;
-  background: rgba(118, 118, 128, 0.12);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
   gap: 2px;
 }
 
@@ -200,15 +202,15 @@ function formatUsageCost(value) {
   padding: 5px 12px;
   border-radius: 8px;
   font-size: 12.5px;
-  color: #6e6e73;
+  color: var(--text-muted);
   cursor: pointer;
 }
 
 .logs-filter-btn.active {
-  background: #ffffff;
-  color: #1d1d1f;
+  background: var(--bg-surface);
+  color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 .usage-logs-list {
@@ -226,8 +228,8 @@ function formatUsageCost(value) {
   gap: 8px;
   padding: 12px 14px;
   border-radius: 12px;
-  border: 1px solid rgba(0, 0, 0, 0.07);
-  background: rgba(255, 255, 255, 0.8);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 
 .usage-log-head {
@@ -240,10 +242,10 @@ function formatUsageCost(value) {
 
 .usage-log-model {
   font-size: 12px;
-  color: #6e6e73;
+  color: var(--text-muted);
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(118, 118, 128, 0.1);
+  background: var(--bg-hover-subtle);
 }
 
 .usage-log-metrics {
@@ -251,15 +253,15 @@ function formatUsageCost(value) {
   flex-wrap: wrap;
   gap: 12px;
   font-size: 12.5px;
-  color: #48484a;
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
 .usage-log-error {
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(220, 38, 38, 0.08);
-  color: #b91c1c;
+  background: var(--err-bg);
+  color: var(--err-text);
   font-size: 12.5px;
   line-height: 1.5;
   word-break: break-word;
@@ -267,12 +269,12 @@ function formatUsageCost(value) {
 
 .usage-log-details {
   font-size: 12.5px;
-  color: #48484a;
+  color: var(--text-secondary);
 }
 
 .usage-log-details summary {
   cursor: pointer;
-  color: #007aff;
+  color: var(--accent);
   user-select: none;
 }
 
@@ -282,14 +284,15 @@ function formatUsageCost(value) {
   flex-wrap: wrap;
   margin-top: 6px;
   font-size: 12px;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 .usage-log-preview {
   margin: 6px 0 0;
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(118, 118, 128, 0.08);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.5;
   white-space: pre-wrap;

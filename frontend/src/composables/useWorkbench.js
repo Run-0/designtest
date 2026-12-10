@@ -1,6 +1,52 @@
-import { reactive, ref, computed } from 'vue';
+import { reactive, ref, computed, watch } from 'vue';
 import { AiConnectionStatus } from '../../../public/ai-connection.js';
-import { PAGE_NAMES } from '../theme.js';
+import { PAGE_NAMES, ACCENT_PRESETS, resolveAccentPreset } from '../theme.js';
+
+const PREFS_KEY = 'workbench.prefs.v1';
+const VALID_FONT_SIZES = new Set(['s', 'm', 'l']);
+
+function loadPrefs() {
+  let raw = {};
+  try {
+    raw = JSON.parse(window.localStorage.getItem(PREFS_KEY) || '{}') || {};
+  } catch {
+    raw = {};
+  }
+  return {
+    themeMode: ['light', 'dark', 'system'].includes(raw.themeMode) ? raw.themeMode : 'light',
+    accentColor: Object.hasOwn(ACCENT_PRESETS, raw.accentColor) ? raw.accentColor : 'coral',
+    liquidGlass: raw.liquidGlass === true,
+    fontSize: VALID_FONT_SIZES.has(raw.fontSize) ? raw.fontSize : 'm',
+    sidebarDefault: ['expanded', 'collapsed', 'remember'].includes(raw.sidebarDefault) ? raw.sidebarDefault : 'expanded',
+    lastSidebarCollapsed: raw.lastSidebarCollapsed === true,
+    defaultAiVerify: raw.defaultAiVerify === true,
+    askBeforeLeave: raw.askBeforeLeave !== false,
+  };
+}
+
+function applyFontSize(size) {
+  const safe = VALID_FONT_SIZES.has(size) ? size : 'm';
+  document.documentElement.dataset.font = safe;
+  document.documentElement.style.zoom = '';
+}
+
+function applyAppearanceToDocument({ dark, accent, liquidGlass }) {
+  const root = document.documentElement;
+  const preset = resolveAccentPreset(accent);
+  root.dataset.theme = dark ? 'dark' : 'light';
+  root.dataset.accent = preset.id;
+  root.dataset.glass = liquidGlass ? 'liquid' : 'standard';
+  root.dataset.browser = /firefox/i.test(navigator.userAgent || '') ? 'firefox' : 'chromium';
+  root.style.colorScheme = dark ? 'dark' : 'light';
+  root.style.setProperty('--accent', preset.primary);
+  root.style.setProperty('--accent-text', dark ? (preset.darkText || preset.suppl) : preset.primary);
+  root.style.setProperty('--accent-hover', preset.hover);
+  root.style.setProperty('--accent-pressed', preset.pressed);
+  root.style.setProperty('--accent-suppl', preset.suppl);
+  root.style.setProperty('--accent-soft', preset.soft);
+  root.style.setProperty('--accent-ring', preset.ring);
+  root.style.setProperty('--accent-border', preset.border);
+}
 
 const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -91,9 +137,37 @@ export function useWorkbench() {
   const bootLoading = ref(true);
   const bootError = ref('');
 
-  const sidebarCollapsed = ref(false);
+  const prefs = reactive(loadPrefs());
+  const mediaDarkQuery = typeof window !== 'undefined' && window.matchMedia
+    ? window.matchMedia('(prefers-color-scheme: dark)')
+    : null;
+  const systemDark = ref(Boolean(mediaDarkQuery?.matches));
+  if (mediaDarkQuery) {
+    const onSchemeChange = ev => { systemDark.value = ev.matches; };
+    if (typeof mediaDarkQuery.addEventListener === 'function') {
+      mediaDarkQuery.addEventListener('change', onSchemeChange);
+    }
+  }
+  const resolvedDark = computed(() => (
+    prefs.themeMode === 'dark' || (prefs.themeMode === 'system' && systemDark.value)
+  ));
+  const sidebarCollapsed = ref(prefs.sidebarDefault === 'collapsed' || (prefs.sidebarDefault === 'remember' && prefs.lastSidebarCollapsed));
+  applyFontSize(prefs.fontSize);
+  applyAppearanceToDocument({ dark: resolvedDark.value, accent: prefs.accentColor, liquidGlass: prefs.liquidGlass });
+  watch([prefs, resolvedDark], () => {
+    applyFontSize(prefs.fontSize);
+    applyAppearanceToDocument({ dark: resolvedDark.value, accent: prefs.accentColor, liquidGlass: prefs.liquidGlass });
+    try {
+      window.localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs }));
+    } catch {
+      // 浏览器禁用本地存储时，偏好仅在本次会话生效。
+    }
+  });
+  watch(sidebarCollapsed, value => {
+    prefs.lastSidebarCollapsed = value;
+  });
   const settingsOpen = ref(false);
-  const settingsTab = ref('profile');
+  const settingsTab = ref('prefs');
 
   const sourcePrefillTitle = ref('');
   const sourceTab = ref('all');
@@ -724,9 +798,9 @@ export function useWorkbench() {
     return true;
   }
 
-  function openSettings(tab = 'profile') {
+  function openSettings(tab = 'prefs') {
     settingsOpen.value = true;
-    settingsTab.value = ['profile', 'ai', 'logs', 'archived', 'account'].includes(tab) ? tab : 'profile';
+    settingsTab.value = ['prefs', 'profile', 'ai', 'logs', 'archived', 'account'].includes(tab) ? tab : 'prefs';
     if (settingsTab.value === 'ai') loadRemoteBalance();
     if (settingsTab.value === 'logs') void loadUsageLogs();
   }
@@ -737,10 +811,11 @@ export function useWorkbench() {
 
   async function navigate(targetPage, options = {}) {
     if (targetPage === 'settings') {
-      openSettings('profile');
+      openSettings('prefs');
       return false;
     }
     if (!Object.hasOwn(PAGE_NAMES, targetPage) || busy.value) return false;
+    settingsOpen.value = false;
     if (page.value === 'studio' && targetPage !== 'studio' && !(await confirmLeaveEditor())) return false;
     if (page.value === 'studio' && targetPage !== 'studio') {
       if (options.keepApproved !== true) allowApprovedView.value = false;
@@ -1003,6 +1078,8 @@ export function useWorkbench() {
     bootLoading,
     bootError,
     page,
+    prefs,
+    resolvedDark,
     sidebarCollapsed,
     settingsOpen,
     settingsTab,

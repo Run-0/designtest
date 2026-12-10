@@ -50,7 +50,7 @@
                   type="text"
                   maxlength="200"
                   class="ios-url-input publish-title-input"
-                  placeholder="小红书实际发布标题（没改保持默认即可）"
+                  placeholder="实际发布标题（未改保持默认）"
                   :disabled="wb.busy.value"
                   @input="e => { titleInputs[item.id] = e.target.value; }"
                 />
@@ -58,7 +58,7 @@
               <n-button attr-type="submit" type="primary" size="small" :disabled="wb.busy.value">标记已发布</n-button>
             </div>
             <span class="muted-label" style="font-size:12px;">
-              复制正文发完笔记后点「标记已发布」即可；若在小红书改掉了 AI 标题，这里顺手改成实际标题方便后续导表匹配。
+              发完点「标记已发布」；若平台改过标题可在此填写，便于后续导表匹配。
             </span>
           </form>
           <p v-if="errors[item.id]" class="form-error" role="alert">{{ errors[item.id] }}</p>
@@ -109,7 +109,7 @@
                 type="text"
                 maxlength="200"
                 class="ios-url-input"
-                placeholder="输入小红书上的实际标题（留空则恢复原草稿标题）"
+                placeholder="输入实际发布标题（留空恢复原稿）"
                 :disabled="wb.busy.value"
               />
               <n-button attr-type="submit" size="tiny" type="primary" :disabled="wb.busy.value">保存别名</n-button>
@@ -258,14 +258,14 @@ function savePublishedTitle(item) {
   height: 32px;
   padding: 0 12px;
   border-radius: 9px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  background: #ffffff;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
   font-size: 13.5px;
-  color: #1d1d1f;
+  color: var(--text-primary);
   outline: none;
 }
 
 .ios-url-input:focus {
-  border-color: #ff2442;
+  border-color: var(--accent);
 }
 </style>

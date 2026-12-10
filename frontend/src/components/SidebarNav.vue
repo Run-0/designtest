@@ -13,7 +13,20 @@
       </button>
     </div>
 
-    <nav class="sidebar-nav">
+    <nav
+      ref="navElRef"
+      class="sidebar-nav"
+      @pointermove="navPill.onPointerMove"
+      @pointerdown="navPill.onPointerDown"
+      @pointerleave="navPill.onPointerLeave"
+    >
+      <div
+        v-if="liquidGlass"
+        class="lg-glide-pill"
+        :class="{ 'is-hovering': navPill.pill.hovering, 'is-pressed': navPill.pill.pressed }"
+        :style="navPill.pillStyle()"
+        aria-hidden="true"
+      ></div>
       <div class="tree-group" :class="{ collapsed: planCollapsed }">
         <button
           class="tree-parent"
@@ -120,7 +133,7 @@
     </nav>
 
     <div class="sidebar-footer">
-      <button id="open-settings-modal" class="nav-link top-link" type="button" @click="$emit('open-settings')">
+      <button id="open-settings-modal" class="nav-link top-link" :class="{ active: settingsActive }" type="button" @click="$emit('open-settings')">
         <AppIcon name="settings" />
         <span class="nav-label">设置</span>
       </button>
@@ -131,16 +144,27 @@
 <script setup>
 import { ref, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
+import { useLiquidNavPill } from '../composables/useLiquidNavPill.js';
 
 const props = defineProps({
   activePage: { type: String, required: true },
+  settingsActive: { type: Boolean, default: false },
   collapsed: { type: Boolean, default: false },
+  liquidGlass: { type: Boolean, default: false },
 });
 
 defineEmits(['navigate', 'toggle-collapse', 'open-settings']);
 
+const navElRef = ref(null);
 const planCollapsed = ref(false);
 const publishCollapsed = ref(false);
+
+const navPill = useLiquidNavPill(
+  navElRef,
+  '.nav-link, .tree-parent',
+  () => props.liquidGlass,
+  [() => props.activePage, () => props.settingsActive, () => props.collapsed, planCollapsed, publishCollapsed],
+);
 
 watch(() => props.activePage, page => {
   if (page === 'planning' || page === 'idea') planCollapsed.value = false;

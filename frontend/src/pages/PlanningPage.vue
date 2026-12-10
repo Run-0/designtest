@@ -16,16 +16,16 @@
 
       <!-- AI 选题工具条 -->
       <div class="ai-suggest-toolbar">
-        <div style="flex:1;min-width:240px;">
+        <div style="flex:1;min-width:160px;">
           <label class="sr-only" for="ai-plan-focus">本轮选题范围陈述（选填）</label>
           <n-input
             v-model:value="focusInput"
-            placeholder="可选：想聚焦的专题方向（如：专升本；留空则按人设与全库自动挑）"
+            placeholder="聚焦方向（选填）"
             :input-props="{ id: 'ai-plan-focus', maxlength: 200 }"
             :disabled="wb.busy.value"
           />
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;">
+        <div class="ai-suggest-controls">
           <label class="sr-only" for="plan-count">生成数量</label>
           <n-select
             id="plan-count"
@@ -65,7 +65,7 @@
             <label for="manual-topic-title" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">选题标题</label>
             <n-input
               v-model:value="manualTitle"
-              placeholder="输入你想写的具体标题"
+              placeholder="输入选题标题"
               :input-props="{ id: 'manual-topic-title', required: true, maxlength: 200 }"
               :disabled="wb.busy.value"
             />
@@ -74,7 +74,7 @@
             <label for="manual-topic-angle" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">切入角度或备注（选填）</label>
             <n-input
               v-model:value="manualAngle"
-              placeholder="例如：侧重讲清楚解题突破口与易错点"
+              placeholder="输入切入角度（选填）"
               :input-props="{ id: 'manual-topic-angle', maxlength: 500 }"
               :disabled="wb.busy.value"
             />
@@ -99,7 +99,7 @@
           <div class="ios-header-row">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <n-tag id="ai-plan-overlap-badge" type="warning" size="small" round>{{ overlapBadgeText }}</n-tag>
-              <span style="font-size:13px;color:#48484a;">{{ overlapSummaryText }}</span>
+              <span style="font-size:13px;color:var(--text-secondary);">{{ overlapSummaryText }}</span>
             </div>
             <n-button id="toggle-overlap-details" quaternary size="tiny" @click="overlapExpanded = !overlapExpanded">
               {{ overlapExpanded ? '收起对照' : '查看详情' }}
@@ -151,8 +151,8 @@
                 资料重叠：{{ ov.sourceATitle }} ↔ {{ ov.sourceBTitle }}（{{ ov.similarity }}%）
               </n-tag>
             </div>
-            <p style="font-size:13.5px;color:#48484a;">{{ cand.angle }}</p>
-            <p style="font-size:13px;color:#8e8e93;">{{ cand.reason }}</p>
+            <p style="font-size:13.5px;color:var(--text-secondary);">{{ cand.angle }}</p>
+            <p style="font-size:13px;color:var(--text-muted);">{{ cand.reason }}</p>
             <div v-if="boundTitlesOf(cand).length" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:2px;">
               <span class="muted-label">绑定资料：</span>
               <n-tag v-for="t in boundTitlesOf(cand)" :key="t" size="small" round :bordered="false">{{ t }}</n-tag>
@@ -179,7 +179,7 @@
           <n-button id="ai-plan-gap-close" quaternary size="small" @click="gap = null">收起</n-button>
         </div>
 
-        <p id="ai-plan-gap-reason" style="font-size:14px;color:#1d1d1f;line-height:1.65;">{{ gap.reason || '请先在知识库补充相关资料后重试。' }}</p>
+        <p id="ai-plan-gap-reason" style="font-size:14px;color:var(--text-primary);line-height:1.65;">{{ gap.reason || '请先在知识库补充相关资料后重试。' }}</p>
 
         <div v-if="gap.missing?.length" id="ai-plan-gap-missing" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
           <span class="muted-label" style="font-weight:500;">建议补充：</span>
@@ -397,7 +397,7 @@ function submitManualTopic() {
   props.wb.runAction(manualError, async () => {
     if (!title) throw new Error('请填写选题标题。');
     await props.wb.writeState('/api/plan', 'POST', {
-      items: [{ title, angle, reason: '创作者手动添加的选题', estimatedMinutes: 40, sourceIds: [] }],
+      items: [{ title, angle, reason: '创作者手动添加的选题', sourceIds: [] }],
     }, { editorRefresh: true });
     manualTitle.value = '';
     manualAngle.value = '';
@@ -460,7 +460,7 @@ function closeCandidates() {
 function confirmAdopt() {
   const chosen = candidates.value
     .filter(c => c.checked)
-    .map(({ title, angle, reason, estimatedMinutes, sourceIds }) => ({ title, angle, reason, estimatedMinutes, sourceIds }));
+    .map(({ title, angle, reason, sourceIds }) => ({ title, angle, reason, sourceIds }));
   if (!chosen.length) return;
   const existing = new Set((props.wb.state.value?.items || []).map(i => i.id));
   props.wb.runAction(adoptError, async () => {
@@ -528,10 +528,24 @@ async function deleteTopic(item) {
   flex-wrap: wrap;
 }
 
+.ai-suggest-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 720px) {
+  .ai-suggest-controls {
+    flex-wrap: wrap;
+  }
+}
+
 .ios-checkbox {
   width: 17px;
   height: 17px;
-  accent-color: #ff2442;
+  accent-color: var(--accent);
   cursor: pointer;
 }
 
@@ -539,11 +553,11 @@ async function deleteTopic(item) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 14px;
+  padding: 5px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  background: #f5f5f7;
-  color: #48484a;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-muted);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -551,18 +565,18 @@ async function deleteTopic(item) {
 }
 
 .filter-pill-btn:hover {
-  background: #ebebef;
+  background: var(--bg-surface-hover);
 }
 
 .filter-pill-btn.active {
-  background: #1d1d1f;
-  color: #ffffff;
-  border-color: #1d1d1f;
+  background: var(--bg-active-subtle);
+  color: var(--text-primary);
+  border-color: transparent;
 }
 
 .overlap-banner {
-  background: rgba(250, 173, 20, 0.08);
-  border: 1px solid rgba(250, 173, 20, 0.28);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
   border-radius: 12px;
   padding: 10px 14px;
   display: flex;
@@ -572,12 +586,12 @@ async function deleteTopic(item) {
 
 .overlap-detail-line {
   font-size: 12.5px;
-  color: #48484a;
+  color: var(--text-secondary);
   line-height: 1.55;
 }
 
 .candidate-card.has-duplicate-risk {
-  border-color: rgba(255, 36, 66, 0.35);
-  background: #fffafa;
+  border-color: var(--err-border);
+  background: var(--err-bg);
 }
 </style>

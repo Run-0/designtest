@@ -220,9 +220,6 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
   }
 
   const budget = remainingMinutes ?? calculateTimeBudget(state).remainingMinutes;
-  if (budget < 20) {
-    throw new InputError(`当前本周时间预算仅剩约 ${budget} 分钟，不足以规划新内容（每篇至少需 20 分钟）。请先完成已有任务或调整每周时间。`);
-  }
   const userSources = state.sources.filter(s => s.kind === 'user');
   const pool = userSources.length ? userSources : state.sources;
   if (!pool.length) {
@@ -360,8 +357,8 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
   const planPlaybook = packActivePlaybook(state, 'planning', 850);
   const planPrompt = [
     '只返回一个JSON对象，字段严格为：',
-    '{"status":"plan"或"needs_materials","reason":"规划思路或资料不足说明，不超过200字","missing":["资料不足时列出最需要补充的1到4类资料名称"],"candidates":[{"title":"中文标题，不超过30字","angle":"切入角度，写明具体选用哪条真实资料或原题及讲法，不超过150字","reason":"为什么适合本周目标与受众，不超过150字","estimatedMinutes":20到60之间的整数,"sourceIds":["引用的资料id"]}]}。',
-    `请严格生成 ${targetCount} 个候选选题（candidates 数组长度必须等于 ${targetCount}，不要固定返回3条）；所有 candidates 的 estimatedMinutes 之和必须小于或等于 ${budget}（如预算较紧，每篇可设20到40分钟以凑足数量）。`,
+    '{"status":"plan"或"needs_materials","reason":"规划思路或资料不足说明，不超过200字","missing":["资料不足时列出最需要补充的1到4类资料名称"],"candidates":[{"title":"中文标题，不超过30字","angle":"切入角度，写明具体选用哪条真实资料或原题及讲法，不超过150字","reason":"为什么适合账号目标与受众，不超过150字","sourceIds":["引用的资料id"]}]}。',
+    `请严格生成 ${targetCount} 个候选选题（candidates 数组长度必须等于 ${targetCount}，不要固定返回3条）。`,
     '严格依据正文出题：所选每个选题的标题和 angle 必须直接对应你在 availableMaterials 正文中实际看到的真实原题、原案例或原知识点，严禁凭空编造、举例、虚构未出现在正文中的例题或错用与资料不一致的编号（如自创 #06 等序号）；sourceIds 只能来自且必须匹配所选内容的真实资料 id。',
     '防重与重叠处理原则：务必避开 coveredHistory 中已写过或已发布的同类原题与主题，不要把不同资料中重叠收录的同一题当作新题反复推荐；优先选择 availableMaterials 里未标[近期已写参考]的新鲜内容；若新素材确实不足凑满条数，才可从“合集复盘/易错总结/换视角延伸”切入补足并在 angle 中明确注明关联哪篇旧作。',
     ...(cleanFocus ? ['用户额外指定了本轮选题要求 userRequirement，请务必严格围绕该范围/方向从 availableMaterials 实际存在的正文里挑选出题；若仅有少量擦边提及、缺乏完整可写的实体内容或核心依据，必须返回 status="needs_materials"，在 reason 和 missing 中写清具体还缺什么资料。'] : []),
@@ -370,13 +367,12 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
     '若资料与受众定位完全无关，返回 status="needs_materials" 并说明缺什么。不要Markdown代码块。',
   ].join('');
 
-  const system = `你是一人公司内容运营的选题规划智能体。负责根据创作者定位、受众痛点、时间预算、用户本轮需求、历史反馈、账号经验卡与本地已有资料，精准规划 ${targetCount} 个高质量图文选题建议。只返回规定的JSON。`;
+  const system = `你是一人公司内容运营的选题规划智能体。负责根据创作者定位、受众痛点、用户本轮需求、历史反馈、账号经验卡与本地已有资料，精准规划 ${targetCount} 个高质量图文选题建议。只返回规定的JSON。`;
   const buildUserPayload = (historySlice, hintsObj, materialsSlice, withPlaybook = true) => JSON.stringify({
     audience: state.profile.audience.slice(0, 160),
     positioning: state.profile.positioning.slice(0, 220),
     tone: state.profile.tone.slice(0, 120),
     requestedCount: targetCount,
-    remainingMinutes: budget,
     ...(cleanFocus ? { userRequirement: cleanFocus } : {}),
     coveredHistory: historySlice,
     ...(hintsObj ? { overlapHints: hintsObj } : {}),

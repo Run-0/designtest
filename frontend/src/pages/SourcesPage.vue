@@ -89,8 +89,8 @@
             <p class="ios-row-desc">{{ previewContent(source.content) }}</p>
 
             <details v-if="String(source.content || '').length > 220" class="source-expand">
-              <summary style="cursor:pointer;font-size:12.5px;color:#ff2442;">展开全文</summary>
-              <p style="margin-top:8px;font-size:13.5px;color:#48484a;white-space:pre-wrap;line-height:1.7;">{{ source.content }}</p>
+              <summary style="cursor:pointer;font-size:12.5px;color:var(--accent);">展开全文</summary>
+              <p style="margin-top:8px;font-size:13.5px;color:var(--text-secondary);white-space:pre-wrap;line-height:1.7;">{{ source.content }}</p>
             </details>
 
             <div class="ios-row-meta">
@@ -122,14 +122,14 @@
         >
           <input ref="docFileInput" id="source-file-input" type="file" accept=".txt,.md,.markdown,.docx,.pdf,.png,.jpg,.jpeg,.webp" class="sr-only" @change="onDocPicked" />
           <strong>点击或拖入 .txt / .md / .docx / .pdf 文档，或拍照题图（.png / .jpg）</strong>
-          <span>电子文档与纯文字 PDF 免费本地秒抽；扫描件、数学公式卷或拍照题图支持 AI 识图提取</span>
+          <span>纯文字文档本地免费解析；扫描件、公式卷或题图支持 AI 识图</span>
         </div>
 
         <!-- PDF 导入配置条（拖入 .pdf 后展开） -->
         <div v-if="pdfSession" id="pdf-import-panel" class="ios-inset-panel pdf-import-panel">
           <div class="ios-header-row" style="gap:8px;flex-wrap:wrap;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <strong style="font-size:13.5px;color:#1d1d1f;">{{ pdfSession.fileName }}</strong>
+              <strong style="font-size:13.5px;color:var(--text-primary);">{{ pdfSession.fileName }}</strong>
               <span class="muted-label" style="font-size:12px;">共 {{ pdfSession.totalPages }} 页</span>
               <n-tag size="tiny" round :bordered="false" :type="pdfSession.likelyScanned ? 'warning' : 'success'">
                 {{ pdfSession.likelyScanned ? '检测到疑似扫描件/公式图，建议用 AI 识图' : '文字层完整，可直接免费抽字' }}
@@ -168,7 +168,7 @@
                 v-model:value="pdfPageRange"
                 size="small"
                 style="width:110px;"
-                placeholder="例如 1-5"
+                placeholder="如 1-5"
                 :input-props="{ id: 'pdf-page-range' }"
                 :disabled="pdfBusy"
               />
@@ -190,8 +190,8 @@
 
           <p class="muted-label" style="margin:0;font-size:12px;">
             {{ pdfMode === 'ocr'
-              ? 'AI 识图单次最多 5 页（单图 ≤ 1.5 MB，走每日防刷护栏）；请选用支持看图的模型（如智谱 GLM-4V、通义千问 VL、硅基流动视觉模型或 Gemini）。'
-              : '纯本地 0 费用解析（单次最多 50 页），如提取出数学公式乱码，可切到「AI 识图」重新识别对应页码。' }}
+              ? '单次最多 5 页（单图 ≤ 1.5 MB），请选用支持看图的视觉模型。'
+              : '纯本地免费解析（单次最多 50 页）；若公式乱码可切到 AI 识图。' }}
           </p>
         </div>
 
@@ -201,10 +201,10 @@
             <div style="display:flex;align-items:center;gap:10px;min-width:0;">
               <img :src="pendingImage.previewUrl" alt="待识图预览" class="ocr-thumb" />
               <div style="min-width:0;">
-                <strong style="display:block;font-size:13.5px;color:#1d1d1f;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                <strong style="display:block;font-size:13.5px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                   {{ pendingImage.fileName }}
                 </strong>
-                <span class="muted-label" style="font-size:12px;">选择支持看图的模型后点击识别，结果将回填下方供核对</span>
+                <span class="muted-label" style="font-size:12px;">选择视觉模型后识别并回填正文</span>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -241,7 +241,7 @@
             <label for="source-text-title" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">资料标题</label>
             <n-input
               v-model:value="textTitle"
-              placeholder="例如：某款工具的官方功能说明"
+              placeholder="输入资料标题"
               :input-props="{ id: 'source-text-title', name: 'title', required: true, maxlength: 200 }"
               :disabled="wb.busy.value"
             />
@@ -250,7 +250,7 @@
           <div>
             <div class="ios-header-row" style="margin-bottom:4px;">
               <label for="source-text-content" style="font-size:13px;font-weight:500;">资料正文</label>
-              <span id="source-text-count" class="muted-label" :style="{ color: textContentLen > 20000 ? '#ff2442' : '' }">
+              <span id="source-text-count" class="muted-label" :style="{ color: textContentLen > 20000 ? 'var(--err-text)' : '' }">
                 {{ formatNumber(textContentLen) }} / 20,000 字
               </span>
             </div>
@@ -258,7 +258,7 @@
               v-model:value="textContent"
               type="textarea"
               :rows="9"
-              placeholder="粘贴可核实的信息、官方文档或从上方导入文本/Word"
+              placeholder="输入或粘贴资料正文"
               :input-props="{ id: 'source-text-content', name: 'content', required: true }"
               :disabled="wb.busy.value"
             />
@@ -318,7 +318,7 @@
             <label for="subtitle-title" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">视频标题</label>
             <n-input
               v-model:value="subTitle"
-              placeholder="自动从首句提取或手动输入"
+              placeholder="输入视频标题"
               :input-props="{ id: 'subtitle-title', name: 'title', required: true, maxlength: 200 }"
               :disabled="wb.busy.value"
             />
@@ -329,7 +329,7 @@
               v-model:value="subContent"
               type="textarea"
               :rows="7"
-              placeholder="拖入字幕后自动填充，也可直接粘贴口播台词"
+              placeholder="粘贴口播台词或从上方导入字幕"
               :input-props="{ id: 'subtitle-content', name: 'content', required: true, maxlength: 20000 }"
               :disabled="wb.busy.value"
             />
@@ -828,40 +828,39 @@ function submitSubtitleSource() {
 <style scoped>
 .ios-segmented {
   display: inline-flex;
-  padding: 3px;
-  border-radius: 11px;
-  background: rgba(118, 118, 128, 0.12);
-  gap: 2px;
+  gap: 22px;
+  border-bottom: 1px solid var(--border-subtle);
   flex-wrap: wrap;
 }
 
 .ios-seg-btn {
   border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
   background: transparent;
-  padding: 6px 14px;
-  border-radius: 9px;
-  font-size: 13.5px;
+  padding: 8px 2px;
+  border-radius: 0;
+  font-size: 14px;
   font-weight: 500;
-  color: #6e6e73;
+  color: var(--text-faint);
   cursor: pointer;
-  transition: all 0.18s cubic-bezier(0.25, 0.1, 0.25, 1);
+  transition: color 0.18s ease;
 }
 
 .ios-seg-btn.active {
-  background: #ffffff;
-  color: #1d1d1f;
+  border-bottom-color: var(--accent);
+  color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
 .filter-pill-btn {
   display: inline-flex;
   align-items: center;
-  padding: 6px 14px;
+  padding: 5px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  background: #f5f5f7;
-  color: #48484a;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-muted);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -869,9 +868,9 @@ function submitSubtitleSource() {
 }
 
 .filter-pill-btn.active {
-  background: #1d1d1f;
-  color: #ffffff;
-  border-color: #1d1d1f;
+  background: var(--bg-active-subtle);
+  color: var(--text-primary);
+  border-color: transparent;
 }
 
 .pdf-import-panel {
@@ -893,7 +892,7 @@ function submitSubtitleSource() {
   height: 48px;
   object-fit: cover;
   border-radius: 8px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 </style>

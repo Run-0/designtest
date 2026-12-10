@@ -17,10 +17,7 @@
                 <n-form-item class="span-2" label="内容定位" :show-feedback="false">
                   <n-input v-model:value="profileForm.positioning" type="textarea" :rows="2" :input-props="{ name: 'positioning', required: true, maxlength: 600 }" :disabled="wb.busy.value" />
                 </n-form-item>
-                <n-form-item label="每周可用小时数" :show-feedback="false">
-                  <n-input-number v-model:value="profileForm.weeklyHours" :min="1" :max="40" :step="1" style="width:100%" :disabled="wb.busy.value" />
-                </n-form-item>
-                <n-form-item label="当前目标" :show-feedback="false">
+                <n-form-item class="span-2" label="当前目标" :show-feedback="false">
                   <n-input v-model:value="profileForm.goal" :input-props="{ name: 'goal', required: true, maxlength: 600 }" :disabled="wb.busy.value" />
                 </n-form-item>
               </div>
@@ -40,7 +37,7 @@
                 </n-tag>
               </div>
               <p class="muted-label" style="margin:0;">
-                来自「AI 诊断」采纳或手动记下的实战规律，会自动用于「待写选题」「评估新想法」和「AI 起草」（只调标题、开头与互动引导，不会改写资料事实）。
+                自动用于选题、想法评估和起草（不改写资料事实）。
               </p>
 
               <form id="add-playbook-form" style="display:flex;flex-direction:column;gap:8px;" @submit.prevent="submitNewPlaybook">
@@ -48,14 +45,14 @@
                   <n-input
                     v-model:value="newPlaybook.rule"
                     size="small"
-                    placeholder="经验规则（如：标题直接点明易错点+题型，≤120字）"
+                    placeholder="输入经验规则（≤120字）"
                     :input-props="{ id: 'new-playbook-rule', maxlength: 120 }"
                     :disabled="wb.busy.value"
                   />
                   <n-input
                     v-model:value="newPlaybook.evidence"
                     size="small"
-                    placeholder="依据或备注（选填，≤160字）"
+                    placeholder="依据或备注（选填）"
                     :input-props="{ id: 'new-playbook-evidence', maxlength: 160 }"
                     :disabled="wb.busy.value"
                   />
@@ -82,7 +79,7 @@
                         :disabled="wb.busy.value"
                         @update:value="val => togglePlaybookEnabled(entry, val)"
                       />
-                      <span :style="{ fontWeight: 500, fontSize: '13.5px', color: entry.enabled ? '#1d1d1f' : '#8e8e93' }">
+                      <span :style="{ fontWeight: 500, fontSize: '13.5px', color: entry.enabled ? 'var(--text-primary)' : 'var(--text-muted)' }">
                         {{ entry.rule }}
                       </span>
                     </div>
@@ -108,7 +105,7 @@
 
 <script setup>
 import { reactive, ref, computed, watch } from 'vue';
-import { NButton, NTag, NFormItem, NInput, NInputNumber } from 'naive-ui';
+import { NButton, NTag, NFormItem, NInput, NSwitch } from 'naive-ui';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -127,7 +124,6 @@ const profileForm = reactive({
   audience: '',
   tone: '',
   positioning: '',
-  weeklyHours: 3,
   goal: '',
 });
 const profileBaseline = ref('');
@@ -141,7 +137,6 @@ function syncProfileFromState() {
   profileForm.audience = p.audience || '';
   profileForm.tone = p.tone || '';
   profileForm.positioning = p.positioning || '';
-  profileForm.weeklyHours = Number(p.weeklyHours) || 3;
   profileForm.goal = p.goal || '';
   profileBaseline.value = JSON.stringify(profileForm);
   props.wb.profileDirty.value = false;
@@ -166,17 +161,12 @@ watch(profileForm, () => {
 
 function submitProfile() {
   props.wb.runAction(profileError, async () => {
-    const hours = Number(profileForm.weeklyHours);
-    if (!Number.isInteger(hours) || hours < 1 || hours > 40) {
-      throw new Error('每周可用小时数应为 1 到 40 的整数。');
-    }
     await props.wb.writeState('/api/profile', 'POST', {
       name: profileForm.name.trim(),
       platform: profileForm.platform.trim(),
       audience: profileForm.audience.trim(),
       tone: profileForm.tone.trim(),
       positioning: profileForm.positioning.trim(),
-      weeklyHours: hours,
       goal: profileForm.goal.trim(),
     });
     syncProfileFromState();

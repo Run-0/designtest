@@ -137,15 +137,19 @@ test('计划：默认创建三条，结构、修订与估计预算正确', () =>
   assert.equal(state.events[0].type, 'plan');
 });
 
-test('计划：恰好用满预算成功，超预算失败，已发布内容释放预算', () => {
+test('计划：解除每周工时硬拦截后可连续建题，仍受模板余量与上限约束', () => {
   let state = planned(3, 2);
-  rejects(state, 'POST', '/api/plan', { count: 1 });
-  state = publish(state, state.items[0].id);
   state = apply(state, 'POST', '/api/plan', { count: 1 });
   assert.equal(state.items.length, 4);
-  assert.equal(state.items.filter(item => item.status !== 'published').length, 3);
+  state = publish(state, state.items[0].id);
+  state = apply(state, 'POST', '/api/plan', { count: 1 });
+  assert.equal(state.items.length, 5);
+  assert.equal(state.items.filter(item => item.status !== 'published').length, 4);
+  // 5 个内置模板用尽后仍拒绝继续用模板创建
   rejects(state, 'POST', '/api/plan', { count: 1 });
-  rejects(apply(createInitialState(), 'POST', '/api/profile', { weeklyHours: 1 }), 'POST', '/api/plan', { count: 2 });
+  const smallHours = apply(createInitialState(), 'POST', '/api/profile', { weeklyHours: 1 });
+  const added = apply(smallHours, 'POST', '/api/plan', { count: 2 });
+  assert.equal(added.items.length, 2);
 });
 
 test('V2 时间预算计算：未发布内容统计工时，已发布释放工时', () => {
@@ -169,7 +173,7 @@ test('V2 时间预算计算：未发布内容统计工时，已发布释放工�
   assert.equal(b.activeCount, 0);
 });
 
-test('V2 自定义/AI 规划采纳：成功添加多项、受总工时硬约束、校验资料有效性与防重名', () => {
+test('V2 自定义/AI 规划采纳：成功添加多项、不受每周工时拦截、校验资料有效性与防重名', () => {
   let state = createInitialState();
   const sourceId = state.sources[0].id;
   // 正常采纳 2 条
@@ -195,22 +199,25 @@ test('V2 自定义/AI 规划采纳：成功添加多项、受总工时硬约束�
     items: [{ title: '选题X', angle: '角度', reason: '理由', estimatedMinutes: 30, sourceIds: ['unknown-source-id'] }],
   }), /引用的资料不存在/);
 
-  // 超出剩余时间预算（当前已有 90 分钟，总预算 180 分钟，再加 100 分钟超额）
-  assert.throws(() => apply(state, 'POST', '/api/plan', {
-    items: [{ title: '超时长选题', angle: '角度', reason: '理由', estimatedMinutes: 100, sourceIds: [] }],
-  }), /超出每周/);
+  // 即使超过历史默认 weeklyHours 仍可自由采纳（不再受工时拦截）
+  state = apply(state, 'POST', '/api/plan', {
+    items: [{ title: '长篇深度选题', angle: '角度', reason: '理由', estimatedMinutes: 100, sourceIds: [] }],
+  });
+  assert.equal(state.items.length, 3);
 });
 
-test('计划：idea、draft、reviewed、approved 均占用未完成预算', () => {
+test('计划：idea、draft、reviewed、approved 均计入活跃未发布列表且不阻断新建', () => {
   let state = planned(1, 1);
   const id = state.items[0].id;
-  rejects(state, 'POST', '/api/plan', { count: 1 });
+  assert.equal(calculateTimeBudget(state).activeCount, 1);
   state = apply(state, 'PATCH', itemPath(id), { body: BODY });
-  rejects(state, 'POST', '/api/plan', { count: 1 });
+  assert.equal(calculateTimeBudget(state).activeCount, 1);
   state = apply(state, 'POST', itemPath(id, 'review'));
-  rejects(state, 'POST', '/api/plan', { count: 1 });
+  assert.equal(calculateTimeBudget(state).activeCount, 1);
   state = apply(state, 'POST', itemPath(id, 'approve'));
-  rejects(state, 'POST', '/api/plan', { count: 1 });
+  assert.equal(calculateTimeBudget(state).activeCount, 1);
+  state = apply(state, 'POST', '/api/plan', { count: 1 });
+  assert.equal(state.items.length, 2);
 });
 
 test('计划：拒绝非法数量，不重复创建已使用或已发布的五个模板', () => {

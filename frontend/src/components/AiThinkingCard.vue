@@ -68,15 +68,16 @@ const formattedElapsed = computed(() => {
   gap: 10px;
   padding: 10px 14px;
   border-radius: 10px;
-  background: rgba(118, 118, 128, 0.06);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
 }
 
 .ai-spinner-ring {
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  border: 2px solid rgba(0, 0, 0, 0.1);
-  border-top-color: #ff2442;
+  border: 2px solid var(--border-default);
+  border-top-color: var(--accent);
   flex-shrink: 0;
   animation: ai-spin 0.85s linear infinite;
 }
@@ -90,8 +91,8 @@ const formattedElapsed = computed(() => {
   min-width: 0;
   font-size: 13px;
   font-weight: 500;
-  color: #3a3a3c;
-  background: linear-gradient(90deg, #3a3a3c 25%, #8e8e93 50%, #3a3a3c 75%);
+  color: var(--text-secondary);
+  background: linear-gradient(90deg, var(--text-secondary) 25%, var(--text-muted) 50%, var(--text-secondary) 75%);
   background-size: 200% auto;
   -webkit-background-clip: text;
   background-clip: text;
@@ -110,7 +111,7 @@ const formattedElapsed = computed(() => {
 .ai-thinking-timer {
   flex-shrink: 0;
   font-size: 12px;
-  color: #8e8e93;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -125,7 +126,7 @@ const formattedElapsed = computed(() => {
 .ai-skel-line {
   height: 9px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(0, 0, 0, 0.04) 25%, rgba(0, 0, 0, 0.08) 50%, rgba(0, 0, 0, 0.04) 75%);
+  background: linear-gradient(90deg, var(--bg-hover-subtle) 25%, var(--bg-active-subtle) 50%, var(--bg-hover-subtle) 75%);
   background-size: 200% 100%;
   animation: ai-shimmer-sweep 1.8s linear infinite;
 }

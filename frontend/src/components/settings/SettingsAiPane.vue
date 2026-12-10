@@ -9,8 +9,8 @@
               </div>
               <p v-if="wb.remoteBalanceText.value" id="connection-remote-balance" class="muted-label">{{ wb.remoteBalanceText.value }}</p>
               <p id="connection-budget" class="muted-label">{{ budgetLine }}</p>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px;padding-top:10px;border-top:1px solid rgba(0,0,0,0.06);">
-                <span style="font-size:12.5px;color:#48484a;font-weight:500;">每日防刷上限（元）</span>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px;padding-top:10px;border-top:1px solid var(--divider);">
+                <span style="font-size:12.5px;color:var(--text-secondary);font-weight:500;">每日防刷上限（元）</span>
                 <n-input-number
                   id="daily-limit-input"
                   v-model:value="dailyLimitInput"
@@ -25,7 +25,7 @@
                   @blur="onGuardInputBlur"
                   @keydown.enter.prevent="commitGuardInput()"
                 />
-                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:#48484a;">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--text-secondary);">
                   <n-switch
                     id="daily-unlimited-switch"
                     v-model:value="dailyUnlimited"
@@ -46,7 +46,7 @@
                   应用
                 </n-button>
               </div>
-              <p v-if="guardFeedback && !guardError" id="guard-feedback" style="font-size:12px;color:#18a058;margin:2px 0 0;">{{ guardFeedback }}</p>
+              <p v-if="guardFeedback && !guardError" id="guard-feedback" style="font-size:12px;color:var(--ok-text);margin:2px 0 0;">{{ guardFeedback }}</p>
               <p v-if="guardError" id="guard-error" class="form-error" role="alert">{{ guardError }}</p>
             </div>
 
@@ -92,13 +92,13 @@
                 <div class="form-two-col">
                   <n-input
                     v-model:value="customForm.name"
-                    placeholder="渠道名称，如：我的中转站 / OpenRouter"
+                    placeholder="输入渠道名称"
                     :input-props="{ id: 'custom-provider-name', maxlength: 40 }"
                     :disabled="wb.busy.value"
                   />
                   <n-input
                     v-model:value="customForm.baseUrl"
-                    placeholder="接口地址，如：https://api.example.com/v1"
+                    placeholder="https://api.example.com/v1"
                     :input-props="{ id: 'custom-provider-url', maxlength: 250 }"
                     :disabled="wb.busy.value"
                   />
@@ -173,7 +173,7 @@
               <div>
                 <div class="ios-header-row" style="margin-bottom:6px;">
                   <label for="model-visibility-trigger" style="font-size:13.5px;font-weight:500;">选择出现在工作区的模型</label>
-                  <span style="font-size:12px;color:#636366;">{{ modelCountLabel }}</span>
+                  <span style="font-size:12px;color:var(--text-muted);">{{ modelCountLabel }}</span>
                 </div>
                 <n-popover
                   v-model:show="modelPopoverOpen"
@@ -260,7 +260,7 @@
                       <n-input
                         v-model:value="customModelInput"
                         size="small"
-                        placeholder="手动添加模型 ID，如 mimo-v2.6-flash"
+                        placeholder="输入模型 ID"
                         :input-props="{ id: 'custom-model-add-input', maxlength: 120 }"
                         @keydown.enter.prevent="addCustomModelEntry"
                       />
@@ -277,7 +277,7 @@
                   </div>
                 </n-popover>
                 <p class="muted-label" style="margin-top:4px;">
-                  {{ modelSelectionHint || '打勾的模型才会出现在工作区下拉框；不想显示语音/冷门模型时可取消勾选。' }}
+                  {{ modelSelectionHint || '勾选后将在工作区模型下拉框中显示。' }}
                 </p>
               </div>
 
@@ -935,7 +935,7 @@ function cancelAiKey() {
   background: transparent;
   padding: 0;
   font-size: 12.5px;
-  color: #007aff;
+  color: var(--accent);
   cursor: pointer;
 }
 
@@ -957,9 +957,9 @@ function cancelAiKey() {
   gap: 8px;
   padding: 6px 12px;
   border-radius: 8px;
-  border: 1px solid rgba(0, 0, 0, 0.14);
-  background: #ffffff;
-  color: #1c1c1e;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
   font-size: 13.5px;
   cursor: pointer;
   text-align: left;
@@ -967,13 +967,13 @@ function cancelAiKey() {
 }
 
 .model-picker-trigger:hover:not(:disabled) {
-  border-color: #2080f0;
+  border-color: var(--accent);
 }
 
 .model-picker-trigger:focus-visible {
   outline: none;
-  border-color: #2080f0;
-  box-shadow: 0 0 0 2px rgba(32, 128, 240, 0.16);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 .model-picker-trigger:disabled {
@@ -988,7 +988,7 @@ function cancelAiKey() {
 }
 
 .model-picker-caret {
-  color: #8e8e93;
+  color: var(--text-muted);
   flex-shrink: 0;
   font-size: 12px;
 }
@@ -1006,7 +1006,7 @@ function cancelAiKey() {
   flex-direction: column;
   gap: 8px;
   padding-bottom: 6px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  border-bottom: 1px solid var(--divider);
   flex-shrink: 0;
 }
 
@@ -1038,12 +1038,12 @@ function cancelAiKey() {
 }
 
 .model-picker-item:hover {
-  background: rgba(0, 0, 0, 0.04);
+  background: var(--bg-hover-subtle);
 }
 
 .model-picker-id {
   font-size: 13px;
-  color: #1c1c1e;
+  color: var(--text-primary);
   word-break: break-all;
 }
 
@@ -1052,7 +1052,7 @@ function cancelAiKey() {
   align-items: center;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid rgba(0, 0, 0, 0.08);
+  border-top: 1px solid var(--divider);
   flex-shrink: 0;
 }
 </style>

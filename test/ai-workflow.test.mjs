@@ -260,15 +260,11 @@ test('generateAiPlan：结构化返回 2-3 个选题候选，校验工时与资�
   assert.equal(f.chats.length, 1);
 });
 
-test('generateAiPlan：剩余预算过低或资料为空时受控停止，不发起模型请求', async t => {
+test('generateAiPlan：资料为空时受控停止且不发起模型请求（不再因剩余时间拦截）', async t => {
   const f = await fixture(t);
-  // 剩余时间小于 20 分钟
-  await assert.rejects(generateAiPlan(f.ai, f.state, { remainingMinutes: 15 }), /时间预算仅剩/);
-  assert.equal(f.chats.length, 0);
-
-  // 资料库为空
+  // 资料库为空时受控停止
   f.state.sources = [];
-  await assert.rejects(generateAiPlan(f.ai, f.state, { remainingMinutes: 100 }), error => {
+  await assert.rejects(generateAiPlan(f.ai, f.state, { remainingMinutes: 15 }), error => {
     assert.equal(error.code, 'needs_materials');
     return true;
   });

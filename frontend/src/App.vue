@@ -1,5 +1,12 @@
 <template>
-  <n-config-provider :theme-overrides="iosThemeOverrides" :locale="zhCN" :date-locale="dateZhCN">
+  <n-config-provider
+    :theme="wb.resolvedDark.value ? darkTheme : null"
+    :theme-overrides="activeThemeOverrides"
+    :locale="zhCN"
+    :date-locale="dateZhCN"
+  >
+    <!-- 仅在开启液态玻璃时挂载 @wxperia/liquid-glass-vue 按键折射滤镜 -->
+    <LiquidGlassStage v-if="wb.prefs.liquidGlass" />
     <a class="skip-link" href="#main-content">跳到主要内容</a>
 
     <div v-if="wb.bootLoading.value" id="boot-state" class="ios-card" style="max-width:440px;margin:60px auto;text-align:center;" role="status">
@@ -11,35 +18,36 @@
 
     <div v-else class="app-layout">
       <SidebarNav
-        :active-page="wb.page.value"
+        :active-page="wb.settingsOpen.value ? '' : wb.page.value"
+        :settings-active="wb.settingsOpen.value"
         :collapsed="wb.sidebarCollapsed.value"
+        :liquid-glass="wb.prefs.liquidGlass"
         @navigate="wb.navigate($event)"
         @toggle-collapse="wb.sidebarCollapsed.value = !wb.sidebarCollapsed.value"
-        @open-settings="wb.openSettings('profile')"
+        @open-settings="wb.openSettings('prefs')"
       />
 
       <main id="main-content" class="main-content" tabindex="-1" :aria-busy="(wb.busy.value || wb.aiTask.active) ? 'true' : undefined">
         <div v-if="wb.bootError.value" id="boot-error" class="ios-card" style="max-width:520px;margin:48px auto;">
           <strong style="font-size:16px;">无法读取工作台数据</strong>
-          <p id="boot-error-message" class="muted-label" style="color:#48484a;">{{ wb.bootError.value }}</p>
+          <p id="boot-error-message" class="muted-label" style="color:var(--text-secondary);">{{ wb.bootError.value }}</p>
           <div>
             <n-button id="retry-state" secondary size="small" :disabled="wb.busy.value" @click="wb.boot()">重试读取</n-button>
           </div>
         </div>
 
         <div v-else id="pages">
-          <PlanningPage v-show="wb.page.value === 'planning'" :wb="wb" />
-          <IdeaPage v-show="wb.page.value === 'idea'" :wb="wb" />
-          <StudioPage v-show="wb.page.value === 'studio'" :wb="wb" />
-          <SourcesPage v-show="wb.page.value === 'sources'" :wb="wb" />
-          <PublishPage v-show="wb.page.value === 'publish'" :wb="wb" />
-          <ReportPage v-show="wb.page.value === 'report'" :wb="wb" />
-          <DiagnosePage v-show="wb.page.value === 'diagnose'" :wb="wb" />
+          <PlanningPage v-show="!wb.settingsOpen.value && wb.page.value === 'planning'" :wb="wb" />
+          <IdeaPage v-show="!wb.settingsOpen.value && wb.page.value === 'idea'" :wb="wb" />
+          <StudioPage v-show="!wb.settingsOpen.value && wb.page.value === 'studio'" :wb="wb" />
+          <SourcesPage v-show="!wb.settingsOpen.value && wb.page.value === 'sources'" :wb="wb" />
+          <PublishPage v-show="!wb.settingsOpen.value && wb.page.value === 'publish'" :wb="wb" />
+          <ReportPage v-show="!wb.settingsOpen.value && wb.page.value === 'report'" :wb="wb" />
+          <DiagnosePage v-show="!wb.settingsOpen.value && wb.page.value === 'diagnose'" :wb="wb" />
+          <SettingsModal :wb="wb" />
         </div>
       </main>
     </div>
-
-    <SettingsModal v-if="!wb.authRequired.value" :wb="wb" />
 
     <n-modal
       :show="wb.confirmModal.show"
@@ -56,10 +64,10 @@
         aria-labelledby="confirm-dialog-title"
         aria-describedby="confirm-dialog-desc"
       >
-        <h3 id="confirm-dialog-title" style="font-size:16px;font-weight:650;color:#1d1d1f;margin:0;">
+        <h3 id="confirm-dialog-title" style="font-size:16px;font-weight:650;color:var(--text-primary);margin:0;">
           {{ wb.confirmModal.title }}
         </h3>
-        <p id="confirm-dialog-desc" style="font-size:13.5px;color:#48484a;line-height:1.6;margin:0;">
+        <p id="confirm-dialog-desc" style="font-size:13.5px;color:var(--text-secondary);line-height:1.6;margin:0;">
           {{ wb.confirmModal.content }}
         </p>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
@@ -101,11 +109,12 @@
 </template>
 
 <script setup>
-import { onMounted, onBeforeUnmount } from 'vue';
-import { NConfigProvider, NSpin, NButton, NModal, zhCN, dateZhCN } from 'naive-ui';
-import { iosThemeOverrides } from './theme.js';
+import { computed, onMounted, onBeforeUnmount } from 'vue';
+import { NConfigProvider, NSpin, NButton, NModal, darkTheme, zhCN, dateZhCN } from 'naive-ui';
+import { buildThemeOverrides } from './theme.js';
 import { useWorkbench } from './composables/useWorkbench.js';
 import SidebarNav from './components/SidebarNav.vue';
+import LiquidGlassStage from './components/LiquidGlassStage.vue';
 import AuthPage from './components/AuthPage.vue';
 import SettingsModal from './components/SettingsModal.vue';
 import PlanningPage from './pages/PlanningPage.vue';
@@ -117,6 +126,78 @@ import ReportPage from './pages/ReportPage.vue';
 import DiagnosePage from './pages/DiagnosePage.vue';
 
 const wb = useWorkbench();
+const activeThemeOverrides = computed(() => buildThemeOverrides({
+  dark: wb.resolvedDark.value,
+  accent: wb.prefs.accentColor,
+  liquidGlass: wb.prefs.liquidGlass,
+  fontSize: wb.prefs.fontSize,
+}));
+
+const LIQUID_BTN_SELECTOR = '.n-button:not(.n-button--disabled), .pref-seg-btn, .filter-pill-btn, .ios-seg-btn, .diag-history-chip, .icon-btn, #open-settings-modal';
+let glassRaf = 0;
+let activeLiquidBtn = null;
+
+function resetLiquidBtn(el) {
+  if (!el) return;
+  el.classList.remove('lg-btn-hover');
+  el.style.removeProperty('--btn-tx');
+  el.style.removeProperty('--btn-ty');
+  el.style.removeProperty('--btn-sx');
+  el.style.removeProperty('--btn-sy');
+  el.style.removeProperty('--btn-mx');
+  el.style.removeProperty('--btn-my');
+  el.style.removeProperty('--btn-angle');
+}
+
+function onGlassPointerMove(event) {
+  if (!wb.prefs.liquidGlass) {
+    if (activeLiquidBtn) {
+      resetLiquidBtn(activeLiquidBtn);
+      activeLiquidBtn = null;
+    }
+    return;
+  }
+  const target = event.target?.closest?.(LIQUID_BTN_SELECTOR) || null;
+  if (activeLiquidBtn && activeLiquidBtn !== target) {
+    resetLiquidBtn(activeLiquidBtn);
+    activeLiquidBtn = null;
+  }
+  if (!target) return;
+  activeLiquidBtn = target;
+  if (glassRaf) return;
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  glassRaf = window.requestAnimationFrame(() => {
+    glassRaf = 0;
+    if (!activeLiquidBtn || !activeLiquidBtn.isConnected) return;
+    const rect = activeLiquidBtn.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = Math.max(-1, Math.min(1, ((clientX - rect.left) / rect.width) * 2 - 1));
+    const ny = Math.max(-1, Math.min(1, ((clientY - rect.top) / rect.height) * 2 - 1));
+    const mx = (((nx + 1) / 2) * 100).toFixed(1);
+    const my = (((ny + 1) / 2) * 100).toFixed(1);
+    const tx = (nx * 2.6).toFixed(2);
+    const ty = (ny * 1.8).toFixed(2);
+    const sx = (1 + Math.abs(nx) * 0.028).toFixed(3);
+    const sy = (1 + Math.abs(ny) * 0.022).toFixed(3);
+    const angle = (135 + nx * 38).toFixed(1);
+    activeLiquidBtn.classList.add('lg-btn-hover');
+    activeLiquidBtn.style.setProperty('--btn-mx', `${mx}%`);
+    activeLiquidBtn.style.setProperty('--btn-my', `${my}%`);
+    activeLiquidBtn.style.setProperty('--btn-tx', `${tx}px`);
+    activeLiquidBtn.style.setProperty('--btn-ty', `${ty}px`);
+    activeLiquidBtn.style.setProperty('--btn-sx', sx);
+    activeLiquidBtn.style.setProperty('--btn-sy', sy);
+    activeLiquidBtn.style.setProperty('--btn-angle', `${angle}deg`);
+  });
+}
+
+function onGlassPointerLeaveDoc() {
+  if (activeLiquidBtn) {
+    resetLiquidBtn(activeLiquidBtn);
+    activeLiquidBtn = null;
+  }
+}
 
 async function onHashChange() {
   if (!(await wb.navigate(wb.pageFromHash(), { updateHistory: false }))) {
@@ -133,7 +214,9 @@ function onVisibilityChange() {
 }
 
 function onBeforeUnload(event) {
-  if (wb.busy.value || wb.aiTask.active || wb.editorDirty.value || wb.metricsDirty.value || wb.profileDirty.value) {
+  const unsaved = wb.editorDirty.value || wb.metricsDirty.value || wb.profileDirty.value;
+  // 关闭「未保存提醒」只影响未保存输入；模型请求进行中始终提醒，避免误断导致白花费用。
+  if (wb.busy.value || wb.aiTask.active || (wb.prefs.askBeforeLeave && unsaved)) {
     event.preventDefault();
     event.returnValue = '';
   }
@@ -151,6 +234,8 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('beforeunload', onBeforeUnload);
   window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('pointermove', onGlassPointerMove, { passive: true });
+  document.addEventListener('pointerleave', onGlassPointerLeaveDoc, { passive: true });
   wb.boot();
 });
 
@@ -160,6 +245,10 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange);
   window.removeEventListener('beforeunload', onBeforeUnload);
   window.removeEventListener('keydown', onKeyDown);
+  window.removeEventListener('pointermove', onGlassPointerMove);
+  document.removeEventListener('pointerleave', onGlassPointerLeaveDoc);
+  if (activeLiquidBtn) resetLiquidBtn(activeLiquidBtn);
+  if (glassRaf) window.cancelAnimationFrame(glassRaf);
 });
 </script>
 
@@ -182,13 +271,13 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding: 8px 12px 8px 14px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--bg-elevated);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(255, 36, 66, 0.22);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-float);
   font-size: 13px;
-  color: #1d1d1f;
+  color: var(--text-primary);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -197,40 +286,41 @@ onBeforeUnmount(() => {
   width: 8px;
   height: 8px;
   border-radius: 999px;
-  background: #ff2442;
+  background: var(--accent);
   animation: ai-bg-pulse 1.5s ease-out infinite;
 }
 
 @keyframes ai-bg-pulse {
-  0% { box-shadow: 0 0 0 0 rgba(255, 36, 66, 0.45); }
-  75% { box-shadow: 0 0 0 7px rgba(255, 36, 66, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(255, 36, 66, 0); }
+  0% { box-shadow: 0 0 0 0 var(--accent-border); }
+  75% { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
 }
 
 .ios-toast {
-  background: rgba(29, 29, 31, 0.9);
+  background: var(--toast-bg);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  color: #ffffff;
+  color: var(--toast-text);
   padding: 10px 18px;
   border-radius: 12px;
   font-size: 13.5px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--shadow-float);
 }
 
 .ios-toast.error {
-  background: rgba(255, 36, 66, 0.95);
+  background: var(--accent);
+  color: #ffffff;
 }
 
 .confirm-dialog-card {
   width: min(440px, 90vw);
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--bg-elevated);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--border-default);
   border-radius: 16px;
   padding: 20px 22px;
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--shadow-float);
   display: flex;
   flex-direction: column;
   gap: 12px;

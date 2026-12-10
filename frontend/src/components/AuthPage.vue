@@ -310,15 +310,15 @@ function submitReset() {
   align-items: center;
   justify-content: center;
   padding: 24px 16px;
-  background: #f5f6f8;
+  background: var(--bg-canvas);
 }
 
 .auth-card {
   width: min(440px, 100%);
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
   border-radius: 18px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-float);
   padding: 28px 26px 24px;
 }
 
@@ -330,13 +330,13 @@ function submitReset() {
   margin: 0 0 6px;
   font-size: 20px;
   font-weight: 700;
-  color: #1d1d1f;
+  color: var(--text-primary);
 }
 
 .auth-subtitle {
   margin: 0;
   font-size: 13px;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 .auth-form {
@@ -350,7 +350,7 @@ function submitReset() {
   display: block;
   font-size: 13px;
   font-weight: 500;
-  color: #1d1d1f;
+  color: var(--text-primary);
   margin-bottom: 6px;
 }
 
@@ -363,8 +363,8 @@ function submitReset() {
 .auth-info {
   margin: 0;
   font-size: 12.5px;
-  color: #1d7a46;
-  background: rgba(29, 122, 70, 0.08);
+  color: var(--ok-text);
+  background: var(--ok-bg);
   border-radius: 8px;
   padding: 8px 10px;
 }

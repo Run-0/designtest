@@ -209,7 +209,7 @@ test('HTTP：业务校验失败不部分更新内存或磁盘，后续有效操�
   const server = await fixture.start();
   const before = await snapshot(server, fixture);
   errorResponse(await write(server, 'POST', '/api/profile', { name: '不得部分保存', weeklyHours: -1 }), 400);
-  errorResponse(await write(server, 'POST', '/api/plan', { count: 5 }), 400);
+  errorResponse(await write(server, 'POST', '/api/plan', { count: 6 }), 400);
   errorResponse(await write(server, 'POST', '/api/sources', { title: '资料', content: '正文', url: 'javascript:alert(1)' }), 400);
   await unchanged(server, fixture, before);
   const valid = await write(server, 'POST', '/api/profile', { name: '合法修改' });

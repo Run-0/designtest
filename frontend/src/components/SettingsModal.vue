@@ -1,83 +1,74 @@
 <template>
-  <n-modal
-    v-model:show="wb.settingsOpen.value"
-    :mask-closable="true"
-    :close-on-esc="true"
-    transform-origin="center"
+  <section
+    v-show="wb.settingsOpen.value"
+    id="settings-modal"
+    class="settings-page"
+    aria-labelledby="settings-modal-title"
   >
-    <div id="settings-modal" class="settings-modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
-      <div class="settings-modal-header">
-        <h2 id="settings-modal-title" style="font-size:17px;font-weight:650;">设置</h2>
-        <n-button id="close-settings-modal" quaternary size="small" aria-label="关闭设置" @click="wb.closeSettings()">
-          关闭
-        </n-button>
-      </div>
+    <div class="settings-page-header">
+      <h1 id="settings-modal-title" class="ios-page-title" tabindex="-1">设置</h1>
+      <n-button id="close-settings-modal" quaternary size="small" aria-label="关闭设置" @click="wb.closeSettings()">
+        返回工作台
+      </n-button>
+    </div>
 
-      <div class="settings-modal-shell">
-        <aside class="settings-modal-nav" aria-label="设置导航">
+    <div class="settings-modal-shell">
+      <nav
+        ref="settingsNavRef"
+        class="settings-modal-nav"
+        aria-label="设置导航"
+        @pointermove="settingsPill.onPointerMove"
+        @pointerdown="settingsPill.onPointerDown"
+        @pointerleave="settingsPill.onPointerLeave"
+      >
+        <div
+          v-if="wb.prefs.liquidGlass"
+          class="lg-glide-pill"
+          :class="{ 'is-hovering': settingsPill.pill.hovering, 'is-pressed': settingsPill.pill.pressed }"
+          :style="settingsPill.pillStyle()"
+          aria-hidden="true"
+        ></div>
+        <template v-for="group in navGroups" :key="group.title">
+          <div class="settings-nav-group">{{ group.title }}</div>
           <button
-            id="settings-tab-profile"
+            v-for="entry in group.items"
+            :id="`settings-tab-${entry.key}`"
+            :key="entry.key"
             type="button"
             class="settings-nav-btn"
-            :class="{ active: activeTab === 'profile' }"
-            @click="switchTab('profile')"
+            :class="{ active: activeTab === entry.key }"
+            :aria-current="activeTab === entry.key ? 'page' : undefined"
+            @click="switchTab(entry.key)"
           >
-            <span>账号人设底稿</span>
+            <span>{{ entry.label }}</span>
+            <n-tag v-if="entry.key === 'archived'" id="archived-tasks-badge" size="small" round :bordered="false">
+              {{ archivedItems.length }}
+            </n-tag>
           </button>
-          <button
-            id="settings-tab-ai"
-            type="button"
-            class="settings-nav-btn"
-            :class="{ active: activeTab === 'ai' }"
-            @click="switchTab('ai')"
-          >
-            <span>AI 模型与连接</span>
-          </button>
-          <button
-            id="settings-tab-logs"
-            type="button"
-            class="settings-nav-btn"
-            :class="{ active: activeTab === 'logs' }"
-            @click="switchTab('logs')"
-          >
-            <span>AI 运行记录</span>
-          </button>
-          <button
-            id="settings-tab-archived"
-            type="button"
-            class="settings-nav-btn"
-            :class="{ active: activeTab === 'archived' }"
-            @click="switchTab('archived')"
-          >
-            <span>归档管理</span>
-            <n-tag id="archived-tasks-badge" size="small" round :bordered="false">{{ archivedItems.length }}</n-tag>
-          </button>
-          <button
-            id="settings-tab-account"
-            type="button"
-            class="settings-nav-btn"
-            :class="{ active: activeTab === 'account' }"
-            @click="switchTab('account')"
-          >
-            <span>{{ isMultiTenant ? '账号与安全' : '工作区与备份' }}</span>
-          </button>
-        </aside>
+        </template>
+      </nav>
 
-        <div class="settings-modal-content">
-          <SettingsProfilePane v-show="activeTab === 'profile'" :wb="wb" />
-          <SettingsAiPane v-show="activeTab === 'ai'" :wb="wb" />
-          <SettingsLogsPane v-show="activeTab === 'logs'" :wb="wb" />
-          <SettingsArchivedPane v-show="activeTab === 'archived'" :wb="wb" />
-          <SettingsAccountPane v-show="activeTab === 'account'" :wb="wb" />
-        </div>
+      <div class="settings-modal-content">
+        <header class="settings-pane-head">
+          <h2>{{ currentMeta.label }}</h2>
+          <p>{{ currentMeta.desc }}</p>
+        </header>
+        <SettingsPrefsPane v-show="activeTab === 'prefs'" :wb="wb" />
+        <SettingsProfilePane v-show="activeTab === 'profile'" :wb="wb" />
+        <SettingsAiPane v-show="activeTab === 'ai'" :wb="wb" />
+        <SettingsLogsPane v-show="activeTab === 'logs'" :wb="wb" />
+        <SettingsArchivedPane v-show="activeTab === 'archived'" :wb="wb" />
+        <SettingsAccountPane v-show="activeTab === 'account'" :wb="wb" />
       </div>
     </div>
-  </n-modal>
+  </section>
 </template>
 
 <script setup>
-import { computed } from 'vue';
-import { NModal, NButton, NTag } from 'naive-ui';
+import { ref, computed } from 'vue';
+import { NButton, NTag } from 'naive-ui';
+import { useLiquidNavPill } from '../composables/useLiquidNavPill.js';
+import SettingsPrefsPane from './settings/SettingsPrefsPane.vue';
 import SettingsProfilePane from './settings/SettingsProfilePane.vue';
 import SettingsAiPane from './settings/SettingsAiPane.vue';
 import SettingsLogsPane from './settings/SettingsLogsPane.vue';
@@ -90,32 +81,38 @@ const props = defineProps({
 
 const isMultiTenant = computed(() => props.wb.auth?.mode === 'multi_tenant');
 const activeTab = computed(() => props.wb.settingsTab.value);
+const settingsNavRef = ref(null);
+const settingsPill = useLiquidNavPill(
+  settingsNavRef,
+  '.settings-nav-btn',
+  () => props.wb.prefs.liquidGlass && props.wb.settingsOpen.value,
+  [activeTab, () => props.wb.settingsOpen.value, () => props.wb.prefs.fontSize],
+);
 const archivedItems = computed(() => (props.wb.state.value?.items || []).filter(i => i.archived));
+
+const accountLabel = computed(() => (isMultiTenant.value ? '账号与安全' : '工作区与备份'));
+
+const tabMeta = computed(() => ({
+  prefs: { label: '外观与偏好', desc: '主题、主色调与界面风格，立即生效。' },
+  profile: { label: '账号人设底稿', desc: 'AI 选题与起草参考，改完保存生效。' },
+  ai: { label: '模型与连接', desc: '配置模型渠道、密钥与每日费用上限。' },
+  logs: { label: '运行记录', desc: '模型调用用量与估算费用记录。' },
+  archived: { label: '归档管理', desc: '已归档内容，可恢复或彻底删除。' },
+  account: {
+    label: accountLabel.value,
+    desc: isMultiTenant.value ? '账号安全与个人数据备份。' : '数据备份与恢复。',
+  },
+}));
+
+const currentMeta = computed(() => tabMeta.value[activeTab.value] || tabMeta.value.prefs);
+
+const navGroups = computed(() => [
+  { title: '通用', items: [{ key: 'prefs', label: '外观与偏好' }, { key: 'profile', label: '账号人设底稿' }] },
+  { title: 'AI', items: [{ key: 'ai', label: '模型与连接' }, { key: 'logs', label: '运行记录' }] },
+  { title: '数据', items: [{ key: 'archived', label: '归档管理' }, { key: 'account', label: accountLabel.value }] },
+]);
 
 function switchTab(tab) {
   props.wb.settingsTab.value = tab;
 }
 </script>
-
-<style scoped>
-.settings-modal-card {
-  width: min(1040px, 94vw);
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 18px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.14);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.settings-modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 22px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.07);
-}
-</style>

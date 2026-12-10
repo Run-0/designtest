@@ -15,7 +15,7 @@
           v-model:value="ideaText"
           type="textarea"
           :rows="5"
-          placeholder="例如：想聊聊为什么周计划模板越做越复杂反而用不下去"
+          placeholder="输入一句想写的内容想法"
           :input-props="{ id: 'idea-input', maxlength: 300 }"
           :disabled="wb.busy.value"
         />
@@ -45,12 +45,12 @@
           <strong style="font-size:15px;">诊断建议</strong>
           <n-tag id="idea-fit-badge" :type="fitBadge.type" size="small" round>{{ fitBadge.label }}</n-tag>
         </div>
-        <p id="idea-fit-reason" style="font-size:14px;color:#1d1d1f;line-height:1.65;">{{ diagnosis.fitReason }}</p>
-        <p id="idea-evidence-eval" style="font-size:13.5px;color:#48484a;">{{ diagnosis.evidenceEvaluation }}</p>
+        <p id="idea-fit-reason" style="font-size:14px;color:var(--text-primary);line-height:1.65;">{{ diagnosis.fitReason }}</p>
+        <p id="idea-evidence-eval" style="font-size:13.5px;color:var(--text-secondary);">{{ diagnosis.evidenceEvaluation }}</p>
 
-        <div class="ios-row-col" style="background:#ffffff;">
+        <div class="ios-row-col" style="background:var(--bg-surface);">
           <strong id="idea-rec-title" style="font-size:15px;">{{ diagnosis.recommendedTitle }}</strong>
-          <p id="idea-rec-angle" style="font-size:13.5px;color:#48484a;">{{ diagnosis.recommendedAngle }}</p>
+          <p id="idea-rec-angle" style="font-size:13.5px;color:var(--text-secondary);">{{ diagnosis.recommendedAngle }}</p>
         </div>
 
         <div>
@@ -112,7 +112,6 @@ function adoptIdea() {
         title: diagnosis.value.recommendedTitle,
         angle: diagnosis.value.recommendedAngle,
         reason: diagnosis.value.fitReason,
-        estimatedMinutes: diagnosis.value.estimatedMinutes,
         sourceIds: diagnosis.value.matchedSourceIds,
       }],
     }, { editorRefresh: true });

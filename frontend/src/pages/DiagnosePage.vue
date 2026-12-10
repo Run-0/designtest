@@ -18,12 +18,7 @@
       <h1 id="diagnose-title" class="sr-only" tabindex="-1">AI 诊断</h1>
 
       <div class="ios-header-row" style="margin-bottom:10px;">
-        <div>
-          <h2 style="font-size:15.5px;font-weight:600;margin:0;">AI 诊断</h2>
-          <p class="muted-label" style="margin:4px 0 0;">
-            按发布时间对比你表现最好和掉队的笔记（含正文开头），用大白话直接答疑、给可照改的方案，并把好经验存成账号经验卡。
-          </p>
-        </div>
+        <h2 style="font-size:15.5px;font-weight:600;margin:0;">AI 诊断</h2>
         <ModelSelector id="diagnose-model-selector" :wb="wb" />
       </div>
 
@@ -37,7 +32,7 @@
           class="ios-textarea"
           rows="2"
           maxlength="1200"
-          placeholder="可以直接问你的困惑（例如：从周五开始曝光一直上不去，怎么调？），也可以贴一句对标爆款标题参考；留空则自动全面体检。"
+          placeholder="输入想重点分析的问题（选填）"
           :disabled="wb.busy.value || diagnoseLoading"
         ></textarea>
 
@@ -57,7 +52,7 @@
             <n-button text size="tiny" type="primary" @click="wb.navigate('report')">去导入数据</n-button>
           </span>
           <span v-else-if="diagnoseLoading" class="muted-label" style="font-size:12.5px;">
-            后台正在分析中，切去别的栏目或切换窗口不会中断。
+            后台分析中，切页不会中断。
           </span>
           <span v-else-if="wb.aiTask.active" class="muted-label" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span>另一个「{{ wb.aiTask.label }}」正在运行（{{ wb.formatElapsed(wb.aiTask.elapsedSec) }}）</span>
@@ -155,7 +150,7 @@
       <div v-if="activeDiag.concreteFixes?.length || activeDiag.suggestedRules?.length || activeDiag.staleRuleHints?.length" style="display:flex;flex-direction:column;gap:12px;">
         <div class="ios-header-row">
           <div>
-            <h3 class="diag-section-title">接下来怎么改（直接落到草稿或下次写作）</h3>
+            <h3 class="diag-section-title">接下来怎么改</h3>
           </div>
           <n-button size="tiny" quaternary @click="wb.openSettings('profile')">管理经验卡 ({{ enabledPlaybookCount }}/10)</n-button>
         </div>
@@ -173,7 +168,7 @@
         <div v-if="activeDiag.concreteFixes?.length" class="diag-action-list">
           <div v-for="(fix, idx) in activeDiag.concreteFixes" :key="`fix-${idx}`" class="diag-action-card">
             <div class="diag-action-head">
-              <strong style="font-size:13.5px;color:#1d1d1f;">{{ fix.area }}</strong>
+              <strong style="font-size:13.5px;color:var(--text-primary);">{{ fix.area }}</strong>
               <span v-if="fix.beforeOrIssue" class="diag-issue-hint">{{ fix.beforeOrIssue }}</span>
             </div>
             <p class="diag-action-body">{{ fix.suggestion }}</p>
@@ -202,11 +197,11 @@
         </div>
 
         <div v-if="activeDiag.suggestedRules?.length" class="diag-rules-strip">
-          <span class="muted-label" style="font-size:12px;">建议记住的账号长期规则（采纳后下次选题和起草自动生效）：</span>
+          <span class="muted-label" style="font-size:12px;">可加入经验卡的长期规则：</span>
           <div class="diag-rule-rows">
             <div v-for="(item, idx) in activeDiag.suggestedRules" :key="`rule-${idx}`" class="diag-rule-inline">
               <div style="flex:1;min-width:0;">
-                <strong style="font-size:13px;color:#1d1d1f;">{{ item.rule }}</strong>
+                <strong style="font-size:13px;color:var(--text-primary);">{{ item.rule }}</strong>
                 <span v-if="item.evidence" class="muted-label" style="margin-left:8px;font-size:12px;">{{ item.evidence }}</span>
               </div>
               <n-button
@@ -231,7 +226,7 @@
         <div class="topics-grid">
           <div v-for="(topic, idx) in activeDiag.nextTopics" :key="idx" class="diag-topic-card">
             <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
-              <strong style="font-size:14px;line-height:1.45;color:#1d1d1f;">{{ topic.title }}</strong>
+              <strong style="font-size:14px;line-height:1.45;color:var(--text-primary);">{{ topic.title }}</strong>
               <n-tag size="tiny" :type="topic.needsMaterials ? 'warning' : 'success'" :bordered="false" style="flex-shrink:0;">
                 {{ topic.needsMaterials ? '建议补资料' : `${topic.sourceIds.length} 份资料` }}
               </n-tag>
@@ -264,7 +259,7 @@
 
     <div v-else-if="!diagnoseLoading" class="ios-card diag-card-guard" style="padding:28px 20px;text-align:center;">
       <p class="muted-label" style="margin:0;">
-        {{ rep?.measuredCount ? '点击上方「开始 AI 诊断」，AI 会结合你的数据和笔记正文开头，给出大白话分析和可直接照改的建议。' : '目前还没有已导入的笔记数据，请先去「数据复盘」上传小红书导出表格。' }}
+        {{ rep?.measuredCount ? '点击上方「开始 AI 诊断」，生成分析与优化建议。' : '请先去「数据复盘」导入小红书导出表格。' }}
       </p>
     </div>
   </section>
@@ -420,7 +415,6 @@ function adoptDiagnosedTopic(topic) {
         title: topic.title,
         angle: topic.angle,
         reason: topic.reason,
-        estimatedMinutes: topic.estimatedMinutes,
         sourceIds: topic.sourceIds || [],
       }],
     });
@@ -448,19 +442,19 @@ function deleteDiagnosisRecord(id) {
   width: 100%;
   box-sizing: border-box;
   border-radius: 9px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  background: #ffffff;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
   padding: 8px 10px;
   font-size: 13px;
   line-height: 1.5;
-  color: #1d1d1f;
+  color: var(--text-primary);
   resize: vertical;
   outline: none;
   font-family: inherit;
 }
 
 .ios-textarea:focus {
-  border-color: #ff2442;
+  border-color: var(--accent);
 }
 
 .diag-history-bar {
@@ -471,7 +465,7 @@ function deleteDiagnosisRecord(id) {
   flex-wrap: wrap;
   margin-top: 12px;
   padding-top: 10px;
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  border-top: 1px solid var(--divider);
 }
 
 .diag-history-chips {
@@ -484,9 +478,9 @@ function deleteDiagnosisRecord(id) {
 }
 
 .diag-history-chip {
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  background: #f5f5f7;
-  color: #48484a;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
   border-radius: 999px;
   padding: 4px 10px;
   font-size: 12px;
@@ -498,16 +492,16 @@ function deleteDiagnosisRecord(id) {
 }
 
 .diag-history-chip.active {
-  background: rgba(255, 36, 66, 0.1);
-  border-color: rgba(255, 36, 66, 0.35);
-  color: #cc1832;
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
   font-weight: 500;
 }
 
 .diag-hero-box {
-  background: #fafafa;
-  border: 1px solid rgba(0, 0, 0, 0.06);
-  border-left: 3px solid #ff2442;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent);
   border-radius: 10px;
   padding: 16px 18px;
   display: flex;
@@ -518,36 +512,36 @@ function deleteDiagnosisRecord(id) {
 .diag-eyebrow {
   font-size: 12px;
   font-weight: 600;
-  color: #ff2442;
+  color: var(--accent-text);
   letter-spacing: 0.02em;
 }
 
 .diag-conclusion-text {
   font-size: 15.5px;
   line-height: 1.55;
-  color: #1d1d1f;
+  color: var(--text-primary);
 }
 
 .diag-answer-text {
   margin: 0;
   font-size: 13.5px;
   line-height: 1.75;
-  color: #48484a;
+  color: var(--text-secondary);
   white-space: pre-line;
 }
 
 .diag-compare-details {
   margin-top: 4px;
   padding-top: 8px;
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  border-top: 1px solid var(--divider);
   font-size: 12.5px;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 .diag-compare-details summary {
   cursor: pointer;
   user-select: none;
-  color: #48484a;
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
@@ -561,14 +555,14 @@ function deleteDiagnosisRecord(id) {
 .diag-compare-row {
   font-size: 13px;
   line-height: 1.65;
-  color: #3a3a3c;
+  color: var(--text-secondary);
 }
 
 .diag-section-title {
   font-size: 14px;
   font-weight: 600;
   margin: 0;
-  color: #1d1d1f;
+  color: var(--text-primary);
 }
 
 .diag-action-list {
@@ -578,8 +572,8 @@ function deleteDiagnosisRecord(id) {
 }
 
 .diag-action-card {
-  background: #ffffff;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
   border-radius: 12px;
   padding: 14px 16px;
   display: flex;
@@ -596,14 +590,14 @@ function deleteDiagnosisRecord(id) {
 
 .diag-issue-hint {
   font-size: 12px;
-  color: #8e8e93;
+  color: var(--text-muted);
 }
 
 .diag-action-body {
   margin: 0;
   font-size: 13.5px;
   line-height: 1.68;
-  color: #2c2c2e;
+  color: var(--text-secondary);
   white-space: pre-line;
 }
 
@@ -621,7 +615,8 @@ function deleteDiagnosisRecord(id) {
   gap: 8px;
   padding: 12px 14px;
   border-radius: 10px;
-  background: rgba(118, 118, 128, 0.05);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
 }
 
 .diag-rule-rows {
@@ -645,8 +640,8 @@ function deleteDiagnosisRecord(id) {
 }
 
 .diag-topic-card {
-  background: #ffffff;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
   border-radius: 12px;
   padding: 14px 16px;
   min-width: 0;
@@ -659,7 +654,7 @@ function deleteDiagnosisRecord(id) {
   margin: 0;
   font-size: 13px;
   line-height: 1.6;
-  color: #48484a;
+  color: var(--text-secondary);
 }
 
 @media (max-width: 560px) {

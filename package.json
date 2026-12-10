@@ -17,6 +17,7 @@
     "ui-check": "node evaluation/ui-check.mjs"
   },
   "dependencies": {
+    "@wxperia/liquid-glass-vue": "^1.0.9",
     "naive-ui": "^2.45.3",
     "nodemailer": "^10.6.3",
     "pdfjs-dist": "^6.5.438",

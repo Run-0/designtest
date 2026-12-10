@@ -676,9 +676,6 @@ export function createApp({
           if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
           const stateSnapshot = activeStore.load(userId);
           const budget = calculateTimeBudget(stateSnapshot);
-          if (budget.remainingMinutes < 20) {
-            throw new InputError(`当前本周时间预算仅剩约 ${budget.remainingMinutes} 分钟，不足以规划新内容（每篇至少需 20 分钟）。请先完成已有任务或调整每周时间。`, 400);
-          }
           return await runTrackedAiTask(userId, { task: 'plan', page: 'planning', taskLabel: '生成选题建议' }, async () => {
             const result = await generateAiPlan(scopedAi, stateSnapshot, { remainingMinutes: budget.remainingMinutes, count, focus });
             return json(res, 200, {

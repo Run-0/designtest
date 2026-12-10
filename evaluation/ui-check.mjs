@@ -820,10 +820,47 @@ const PAGE_SCRIPT = String.raw`async () => {
       await waitFor(() => !shown($('#diag-unlock-stale-btn')), '恢复就绪后残留锁提示未清除');
 
       $('#open-settings-modal').click();
+      await waitFor(() => shown($('#settings-modal')), '设置页未打开');
+      $('#settings-tab-profile').click();
       await waitFor(() => shown($('#settings-modal')) && shown($('#settings-playbook-list')), '设置中经验卡列表未展示');
+      if ($('#settings-pane-profile').textContent.includes('每周可用小时数')) {
+        throw new Error('账号人设底稿中仍残留已移除的「每周可用小时数」字段');
+      }
       if (!$('#settings-playbook-list').textContent.includes('标题直接点明具体题型与避坑点')) {
         throw new Error('已采纳的经验卡未出现在设置-账号人设底稿经验卡列表中');
       }
+      $('#settings-tab-prefs').click();
+      await waitFor(() => shown($('#settings-pane-prefs')), '外观与偏好面板未打开');
+      $('[data-theme-mode="dark"]').click();
+      await waitFor(() => document.documentElement.dataset.theme === 'dark', '深色模式切换未写入 data-theme=dark');
+      $('#pref-accent-select .n-base-selection').click();
+      await waitFor(() => [...document.querySelectorAll('.n-base-select-option')].some(el => el.textContent.includes('苹果蓝')), '主色调下拉菜单未展开');
+      [...document.querySelectorAll('.n-base-select-option')].find(el => el.textContent.includes('苹果蓝')).click();
+      await waitFor(() => document.documentElement.dataset.accent === 'blue', '主色调下拉切换未写入 data-accent=blue');
+      $('[data-font-size="s"]').click();
+      await waitFor(
+        () => document.documentElement.dataset.font === 's' && !document.documentElement.style.zoom,
+        '小字紧凑模式未正确写入 data-font=s 或仍残留 zoom',
+      );
+      $('[data-font-size="l"]').click();
+      await waitFor(() => document.documentElement.dataset.font === 'l', '大字舒展模式未正确写入 data-font=l');
+      $('[data-font-size="m"]').click();
+      await waitFor(() => document.documentElement.dataset.font === 'm', '切回标准字号失败');
+      $('#pref-liquid-glass').click();
+      await waitFor(
+        () => document.documentElement.dataset.glass === 'liquid' && Boolean($('#lg-pill-filter')) && Boolean($('.settings-modal-nav .lg-glide-pill')),
+        '开启液态玻璃后未挂载按键折射滤镜或导航滑行玻璃胶囊',
+      );
+      $('#pref-liquid-glass').click();
+      await waitFor(() => document.documentElement.dataset.glass === 'standard', '关闭液态玻璃后未恢复 data-glass=standard');
+      $('#pref-accent-select .n-base-selection').click();
+      await waitFor(() => [...document.querySelectorAll('.n-base-select-option')].some(el => el.textContent.includes('珊瑚红')), '恢复珊瑚红下拉未展开');
+      [...document.querySelectorAll('.n-base-select-option')].find(el => el.textContent.includes('珊瑚红')).click();
+      $('[data-theme-mode="light"]').click();
+      await waitFor(
+        () => document.documentElement.dataset.theme === 'light' && document.documentElement.dataset.accent === 'coral',
+        '切回浅色与默认主色调失败',
+      );
       $('#close-settings-modal').click();
       await waitFor(() => !shown($('#settings-modal')), '设置弹窗未关闭');
 

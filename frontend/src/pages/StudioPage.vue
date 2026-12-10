@@ -1,5 +1,5 @@
 <template>
-  <section id="page-studio" class="page-shell" aria-labelledby="studio-title">
+  <section id="page-studio" class="page-shell page-shell--wide" aria-labelledby="studio-title">
     <div class="ios-header-row">
       <div class="ios-segmented" role="tablist">
         <button
@@ -52,8 +52,8 @@
           <n-button size="small" secondary @click="wb.navigate('report')">返回数据复盘</n-button>
         </div>
 
-        <div v-if="isApproved" id="studio-approved-banner" class="ios-inset-panel" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:rgba(4,120,87,0.06);border:1px solid rgba(4,120,87,0.2);">
-          <span style="font-size:13px;color:#065f46;">这篇内容已在「待发布」队列中；若修改并保存，会自动退回草稿重新检查。</span>
+        <div v-if="isApproved" id="studio-approved-banner" class="ios-inset-panel" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:var(--ok-bg);border:1px solid var(--ok-border);">
+          <span style="font-size:13px;color:var(--ok-text);">这篇内容已在「待发布」队列中；修改保存后会退回草稿重新检查。</span>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <n-button id="exit-approved-studio-btn" size="small" secondary :disabled="wb.busy.value" @click="exitApprovedKeepStatus(false)">
               保留待发布并腾空
@@ -65,7 +65,7 @@
         </div>
 
         <!-- 页签 1：编辑正文 -->
-        <div v-show="wb.studioTab.value === 'write'" id="studio-tab-write" style="display:flex;flex-direction:column;gap:16px;">
+        <div v-show="wb.studioTab.value === 'write'" id="studio-tab-write" class="studio-write-grid" :class="{ 'has-aside': Boolean(item?.ai) }">
           <form id="editor-form" class="editor-canvas" :class="{ 'is-streaming': isStreamingDraft }" @submit.prevent="saveManualDraft">
             <label class="sr-only" for="editor-title">内容标题</label>
             <input
@@ -90,7 +90,7 @@
               required
               rows="16"
               maxlength="20000"
-              :placeholder="item?.externalRecord ? '该记录从小红书数据表直接导入，未在本工作台起草正文。' : '在此编写正文，或点击下方「AI 资料起草」基于知识库生成初稿...'"
+              :placeholder="item?.externalRecord ? '该记录由外部数据表导入。' : '在此编写正文，或点击下方「AI 资料起草」…'"
               :readonly="isPublished || isStreamingDraft"
               :disabled="wb.busy.value"
             ></textarea>
@@ -172,7 +172,7 @@
                   v-model:value="refineInstruction"
                   size="small"
                   maxlength="300"
-                  placeholder="输入一句修改要求，例如：把开头改得更有悬念，保留原题和公式"
+                  placeholder="输入修改指令，如：优化开头或精简段落"
                   :disabled="wb.busy.value || wb.aiTask.active"
                   @keydown.enter.prevent="runAiRefine"
                 />
@@ -249,10 +249,10 @@
             </template>
 
             <details v-if="retrievedChunks.length" style="margin-top:4px;">
-              <summary style="cursor:pointer;font-size:13px;color:#48484a;">命中的知识切片（{{ retrievedChunks.length }} 个）</summary>
+              <summary style="cursor:pointer;font-size:13px;color:var(--text-secondary);">命中的知识切片（{{ retrievedChunks.length }} 个）</summary>
               <div class="citation-list">
                 <div v-for="(chunk, idx) in retrievedChunks" :key="idx" class="citation-card">
-                  <strong style="font-size:12.5px;color:#8e8e93;">{{ chunk.sourceTitle }}</strong>
+                  <strong style="font-size:12.5px;color:var(--text-muted);">{{ chunk.sourceTitle }}</strong>
                   <p class="citation-quote">{{ chunk.text }}</p>
                 </div>
               </div>
@@ -263,7 +263,7 @@
         <!-- 页签 2：确认并送入待发布 -->
         <div v-show="wb.studioTab.value === 'check'" id="studio-tab-check" style="display:flex;flex-direction:column;gap:14px;">
           <div style="display:flex;flex-direction:column;gap:8px;">
-            <strong style="font-size:13.5px;color:#48484a;">关联资料（<span id="reference-count">{{ linkedSources.length }}</span>）</strong>
+            <strong style="font-size:13.5px;color:var(--text-secondary);">关联资料（<span id="reference-count">{{ linkedSources.length }}</span>）</strong>
             <div id="editor-sources" style="display:flex;flex-direction:column;gap:6px;">
               <p v-if="!linkedSources.length" class="muted-label">暂无关联资料，可前往「知识库」补充。</p>
               <div v-for="refEntry in linkedSources" :key="refEntry.id" class="ios-row" style="padding:8px 12px;">
@@ -289,7 +289,7 @@
                   class="ios-checkbox"
                   :disabled="wb.busy.value || isPublished || !validText || !aiCanClick"
                 />
-                <span style="font-size:13px;color:#48484a;">附加 AI 对照资料核查</span>
+                <span style="font-size:13px;color:var(--text-secondary);">附加 AI 对照资料核查</span>
               </label>
             </div>
           </div>
@@ -341,7 +341,7 @@
               </ul>
 
               <p class="review-footnote">
-                检查仅核对格式与资料引文，发布前请人工复核核心事实与计算步骤。
+                发布前请人工复核核心事实与步骤。
               </p>
             </div>
           </div>
@@ -444,7 +444,7 @@ const props = defineProps({
 const editorBodyRef = ref(null);
 const editorError = ref('');
 const approveError = ref('');
-const aiVerifyChecked = ref(false);
+const aiVerifyChecked = ref(props.wb.prefs.defaultAiVerify);
 const humanConfirmed = ref(false);
 const versionsModalOpen = ref(false);
 const refineOpen = ref(false);
@@ -477,7 +477,7 @@ const moreMenuOptions = computed(() => {
   opts.push({ type: 'divider', key: 'div-actions' });
   opts.push({ label: '清空正文', key: 'clear', disabled: !hasBody.value });
   opts.push({ label: '腾空退出', key: 'exit' });
-  opts.push({ label: '移入归档', key: 'archive', props: { style: 'color:#d03050;' } });
+  opts.push({ label: '移入归档', key: 'archive', props: { style: 'color:var(--err-text);' } });
   return opts;
 });
 
@@ -600,7 +600,7 @@ function versionSourceLabel(source) {
 
 watch([aiCanClick, validText, isPublished], () => {
   if (isPublished.value || !validText.value || !aiCanClick.value) {
-    aiVerifyChecked.value = false;
+    aiVerifyChecked.value = props.wb.prefs.defaultAiVerify;
   }
 });
 
@@ -928,35 +928,34 @@ function submitApprove() {
 <style scoped>
 .ios-segmented {
   display: inline-flex;
-  padding: 3px;
-  border-radius: 11px;
-  background: rgba(118, 118, 128, 0.12);
-  gap: 2px;
+  gap: 22px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .ios-seg-btn {
   border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
   background: transparent;
-  padding: 6px 14px;
-  border-radius: 9px;
-  font-size: 13.5px;
+  padding: 8px 2px;
+  border-radius: 0;
+  font-size: 14px;
   font-weight: 500;
-  color: #6e6e73;
+  color: var(--text-faint);
   cursor: pointer;
   transition: all 0.18s cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 .ios-seg-btn.active {
-  background: #ffffff;
-  color: #1d1d1f;
+  border-bottom-color: var(--accent);
+  color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
 .ios-checkbox {
   width: 17px;
   height: 17px;
-  accent-color: #ff2442;
+  accent-color: var(--accent);
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -969,7 +968,8 @@ function submitApprove() {
   gap: 8px;
   padding: 8px 12px;
   border-radius: 10px;
-  background: rgba(118, 118, 128, 0.08);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
   font-size: 12.5px;
 }
 
@@ -980,9 +980,9 @@ function submitApprove() {
   gap: 8px;
   padding: 9px 12px;
   border-radius: 10px;
-  background: rgba(4, 120, 87, 0.08);
-  border: 1px solid rgba(4, 120, 87, 0.2);
-  color: #065f46;
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-border);
+  color: var(--ok-text);
   font-size: 12.5px;
   line-height: 1.5;
 }
@@ -995,7 +995,7 @@ function submitApprove() {
 }
 
 .editor-canvas.is-streaming .editor-body-textarea {
-  background: rgba(255, 36, 66, 0.015);
+  background: var(--accent-soft);
 }
 
 .refine-input-row {
@@ -1007,11 +1007,11 @@ function submitApprove() {
 .versions-modal-card {
   width: min(720px, 92vw);
   max-height: 82vh;
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--bg-elevated);
   backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--border-subtle);
   border-radius: 16px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--shadow-float);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1023,7 +1023,7 @@ function submitApprove() {
   justify-content: space-between;
   gap: 12px;
   padding: 16px 20px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.07);
+  border-bottom: 1px solid var(--divider);
 }
 
 .versions-modal-body {
@@ -1040,8 +1040,8 @@ function submitApprove() {
   gap: 6px;
   padding: 12px 14px;
   border-radius: 12px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 
 .version-card-head {
@@ -1055,18 +1055,18 @@ function submitApprove() {
 .version-title {
   font-size: 13.5px;
   font-weight: 600;
-  color: #1d1d1f;
+  color: var(--text-primary);
 }
 
 .version-preview {
   margin: 0;
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(118, 118, 128, 0.06);
+  background: var(--bg-inset);
   font-family: inherit;
   font-size: 12.5px;
   line-height: 1.55;
-  color: #3a3a3c;
+  color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 150px;
@@ -1090,13 +1090,13 @@ function submitApprove() {
 }
 
 .review-summary-bar.is-passed {
-  background: rgba(24, 160, 88, 0.08);
-  color: #0f7640;
+  background: var(--ok-bg);
+  color: var(--ok-text);
 }
 
 .review-summary-bar.is-blocked {
-  background: rgba(220, 38, 38, 0.08);
-  color: #b91c1c;
+  background: var(--err-bg);
+  color: var(--err-text);
 }
 
 .review-summary-main {
@@ -1124,14 +1124,16 @@ function submitApprove() {
   margin: 0;
   padding: 8px 12px;
   border-radius: 10px;
-  background: rgba(118, 118, 128, 0.05);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
 .review-detail-list.is-blocker-list {
-  background: rgba(220, 38, 38, 0.05);
+  background: var(--err-bg);
+  border-color: var(--err-border);
 }
 
 .review-detail-row {
@@ -1140,11 +1142,11 @@ function submitApprove() {
   gap: 8px;
   font-size: 13px;
   line-height: 1.55;
-  color: #3a3a3c;
+  color: var(--text-secondary);
 }
 
 .review-detail-row.blocker {
-  color: #b91c1c;
+  color: var(--err-text);
   font-weight: 500;
 }
 
@@ -1154,24 +1156,24 @@ function submitApprove() {
   border-radius: 999px;
   margin-top: 7px;
   flex-shrink: 0;
-  background: #8e8e93;
+  background: var(--text-muted);
 }
 
 .review-detail-row.pass .review-detail-dot {
-  background: #18a058;
+  background: var(--ok-border);
 }
 
 .review-detail-row.warning .review-detail-dot {
-  background: #d97706;
+  background: var(--warn-border);
 }
 
 .review-detail-row.blocker .review-detail-dot {
-  background: #dc2626;
+  background: var(--err-border);
 }
 
 .review-footnote {
   margin: 0;
   font-size: 12px;
-  color: #8e8e93;
+  color: var(--text-muted);
 }
 </style>

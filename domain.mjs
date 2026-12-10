@@ -178,11 +178,9 @@ export function calculateTimeBudget(state) {
 }
 
 function plan(state, body, { maxItems = 500, maxEvents = 300 } = {}) {
-  const budget = calculateTimeBudget(state);
   if (Array.isArray(body.items)) {
     if (!body.items.length || body.items.length > 5) fail('一次最多采纳 1 到 5 个选题。');
     const sourcesSet = new Set(state.sources.map(s => s.id));
-    let totalNewMinutes = 0;
     const candidates = body.items.map((item, idx) => {
       if (!item || typeof item !== 'object') fail(`第 ${idx + 1} 个选题格式无效。`);
       const title = text(item.title, `第 ${idx + 1} 个选题标题`, 200);
@@ -192,7 +190,6 @@ function plan(state, body, { maxItems = 500, maxEvents = 300 } = {}) {
       const angle = text(item.angle, `选题「${title}」的内容角度`, 2000);
       const reason = text(item.reason, `选题「${title}」的规划理由`, 2000);
       const estimatedMinutes = integer(item.estimatedMinutes ?? 40, `选题「${title}」预估用时`, 20, 180);
-      totalNewMinutes += estimatedMinutes;
       const sourceIds = Array.isArray(item.sourceIds) ? item.sourceIds : [];
       if (!sourceIds.every(sourceId => sourcesSet.has(sourceId))) {
         fail(`选题「${title}」引用的资料不存在。`);
@@ -203,18 +200,12 @@ function plan(state, body, { maxItems = 500, maxEvents = 300 } = {}) {
         publishedAt: null, metrics: null, archived: false, createdAt: now(), updatedAt: now(),
       };
     });
-    if (budget.usedMinutes + totalNewMinutes > budget.totalMinutes) {
-      fail(`当前已有约 ${budget.usedMinutes} 分钟未完成任务，新选内容需 ${totalNewMinutes} 分钟，超出每周 ${state.profile.weeklyHours} 小时（${budget.totalMinutes} 分钟）预算。请减少勾选或调整每周时间。`);
-    }
     if (state.items.length + candidates.length > maxItems) fail(`当前工作台最多保留 ${maxItems} 条内容，请先导出备份或清理历史。`);
     state.items.push(...candidates);
-    event(state, 'plan', `已采纳 ${candidates.length} 个规划选题，预计制作 ${totalNewMinutes} 分钟（受每周 ${state.profile.weeklyHours} 小时预算约束）。`, maxEvents);
+    event(state, 'plan', `已采纳 ${candidates.length} 个规划选题。`, maxEvents);
     return;
   }
   const count = integer(body.count ?? 3, '选题数量', 1, 5);
-  if (budget.usedMinutes + count * 40 > budget.totalMinutes) {
-    fail(`当前还有约 ${budget.usedMinutes} 分钟未完成任务，再加 ${count} 条会超出每周 ${state.profile.weeklyHours} 小时预算。请减少数量或调整预算。`);
-  }
   if (state.items.length + count > maxItems) fail(`当前工作台最多保留 ${maxItems} 条内容，请先导出备份或清理历史。`);
   const available = ideas.filter(idea => !state.items.some(item => item.title === idea.title));
   if (available.length < count) fail(`内置模板只剩 ${available.length} 个未使用选题，请减少数量。更多选题需要后续接入 AI。`);
@@ -223,7 +214,7 @@ function plan(state, body, { maxItems = 500, maxEvents = 300 } = {}) {
     review: null, publishedUrl: null, publishedAt: null, metrics: null, archived: false, createdAt: now(), updatedAt: now(),
   }));
   state.items.push(...created);
-  event(state, 'plan', `用内置模板创建了 ${created.length} 个选题，预计制作 ${created.length * 40} 分钟（人工估计，非模型预测）。`, maxEvents);
+  event(state, 'plan', `用内置模板创建了 ${created.length} 个选题。`, maxEvents);
 }
 
 function review(state, item, maxEvents = 300) {
@@ -567,7 +558,7 @@ export function mutate(original, method, path, body = {}, options = {}) {
       if (!item) fail('内容不存在。', 404);
       if (item.status === 'published') fail('已发布内容已计入发布历史与数据复盘，不能直接删除。');
       state.items = state.items.filter(entry => entry.id !== item.id);
-      event(state, 'item_delete', `已删除选题「${item.title}」，已释放 ${item.estimatedMinutes} 分钟工时预算。`, maxEvents);
+      event(state, 'item_delete', `已删除选题「${item.title}」。`, maxEvents);
     } else if (itemMatch) {
       const item = state.items.find(entry => entry.id === itemMatch[1]);
       if (!item) fail('内容不存在。', 404);
@@ -675,10 +666,10 @@ export function mutate(original, method, path, body = {}, options = {}) {
       } else if (method === 'POST' && action === 'archive') {
         if (item.status === 'published') fail('已发布内容已归入发布历史，无需重复归档。');
         item.archived = true;
-        event(state, 'archive', `已将「${item.title}」移入归档，不再计入本周工时预算。`, maxEvents);
+        event(state, 'archive', `已将「${item.title}」移入归档。`, maxEvents);
       } else if (method === 'POST' && action === 'unarchive') {
         item.archived = false;
-        event(state, 'unarchive', `已将「${item.title}」移回活跃任务列表，重新计入本周工时预算。`, maxEvents);
+        event(state, 'unarchive', `已将「${item.title}」移回活跃任务列表。`, maxEvents);
       } else fail('没有这个操作。', 404);
       item.updatedAt = now();
     } else fail('没有这个接口。', 404);

@@ -53,7 +53,7 @@
         <div>
           <h2 style="font-size:15.5px;font-weight:600;margin:0;">导入小红书导出文件</h2>
           <p class="muted-label" style="margin:4px 0 0;">
-            上传小红书创作服务平台「导出数据」生成的 .xlsx / .csv 表格文件。支持在预览窗口把改过标题的小红书笔记手动对齐到工作台已发布内容（下次自动识别），仅本机解析，不保存平台 Cookie。
+            上传小红书「导出数据」的 .xlsx / .csv 文件，仅本机解析，不保存 Cookie。
           </p>
         </div>
       </div>
@@ -77,7 +77,7 @@
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;flex-wrap:wrap;">
           <div>
             <p style="margin:0 0 4px;font-size:13.5px;font-weight:500;">拖放文件到此区域，或点击选择导出表格</p>
-            <p class="muted-label" style="margin:0;">支持 2 MB 以内的 .xlsx / .csv 文件；解析后先弹窗核对与对齐再保存</p>
+            <p class="muted-label" style="margin:0;">支持 ≤ 2 MB 的 .xlsx / .csv，导入前可弹窗核对对齐</p>
           </div>
           <n-button id="xhs-import-file-btn" type="primary" secondary size="small" :disabled="wb.busy.value || previewLoading" @click="triggerMetricsFile">
             {{ previewLoading ? '正在解析…' : '上传导出文件 (.xlsx / .csv)' }}
@@ -102,7 +102,7 @@
         </p>
       </div>
 
-      <ul v-if="rep?.recommendations?.length" id="recommendations" style="padding-left:18px;font-size:13.5px;color:#48484a;line-height:1.65;margin:0 0 12px;">
+      <ul v-if="rep?.recommendations?.length" id="recommendations" style="padding-left:18px;font-size:13.5px;color:var(--text-secondary);line-height:1.65;margin:0 0 12px;">
         <li v-for="(msg, idx) in rep.recommendations" :key="idx">{{ msg }}</li>
       </ul>
 
@@ -522,8 +522,8 @@ function confirmApplyImport() {
 }
 
 .funnel-box {
-  background: rgba(255, 36, 66, 0.035);
-  border: 1px solid rgba(255, 36, 66, 0.1);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
   border-radius: 12px;
   padding: 10px 14px;
 }
@@ -531,29 +531,29 @@ function confirmApplyImport() {
 .funnel-box span {
   display: block;
   font-size: 12px;
-  color: #6e6e73;
+  color: var(--text-muted);
   margin-bottom: 2px;
 }
 
 .funnel-box strong {
   font-size: 17px;
   font-weight: 600;
-  color: #1d1d1f;
+  color: var(--text-primary);
 }
 
 .import-drop-zone {
-  border: 1.5px dashed rgba(0, 0, 0, 0.16);
+  border: 1.5px dashed var(--border-strong);
   border-radius: 12px;
   padding: 16px;
-  background: #fafafa;
+  background: var(--bg-inset);
   display: flex;
   align-items: center;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .import-drop-zone.is-dragover {
-  border-color: #ff2442;
-  background: rgba(255, 36, 66, 0.05);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .funnel-table {
@@ -564,7 +564,7 @@ function confirmApplyImport() {
   border: none;
   background: transparent;
   padding: 0;
-  color: #ff2442;
+  color: var(--accent);
   font-weight: 500;
   font-size: 13.5px;
   text-align: left;
@@ -576,7 +576,7 @@ function confirmApplyImport() {
 }
 
 .preview-row-conflict td {
-  background: rgba(255, 36, 66, 0.045);
+  background: var(--err-bg);
 }
 
 @media (max-width: 820px) {
