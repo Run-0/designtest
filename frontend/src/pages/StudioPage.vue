@@ -66,7 +66,7 @@
 
         <!-- 页签 1：编辑正文 -->
         <div v-show="wb.studioTab.value === 'write'" id="studio-tab-write" style="display:flex;flex-direction:column;gap:16px;">
-          <form id="editor-form" class="editor-canvas" @submit.prevent="saveManualDraft">
+          <form id="editor-form" class="editor-canvas" :class="{ 'is-streaming': isStreamingDraft }" @submit.prevent="saveManualDraft">
             <label class="sr-only" for="editor-title">内容标题</label>
             <input
               id="editor-title"
@@ -76,13 +76,14 @@
               required
               maxlength="200"
               placeholder="输入文章标题"
-              :readonly="isPublished"
+              :readonly="isPublished || isStreamingDraft"
               :disabled="wb.busy.value"
             />
 
             <label class="sr-only" for="editor-body">正文草稿</label>
             <textarea
               id="editor-body"
+              ref="editorBodyRef"
               v-model="wb.editorBody.value"
               name="body"
               class="editor-body-textarea"
@@ -90,92 +91,88 @@
               rows="16"
               maxlength="20000"
               :placeholder="item?.externalRecord ? '该记录从小红书数据表直接导入，未在本工作台起草正文。' : '在此编写正文，或点击下方「AI 资料起草」基于知识库生成初稿...'"
-              :readonly="isPublished"
+              :readonly="isPublished || isStreamingDraft"
               :disabled="wb.busy.value"
             ></textarea>
 
             <p v-if="editorError" id="editor-error" class="form-error" role="alert">{{ editorError }}</p>
 
             <div class="editor-bar">
-              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                <n-button v-if="!isPublished" id="save-draft" attr-type="submit" type="primary" size="small" :disabled="wb.busy.value || !wb.editorDirty.value">
-                  保存修改
-                </n-button>
-                <ModelSelector v-if="!isPublished" id="studio-model-selector" :wb="wb" />
-                <n-button v-if="!isPublished" id="ai-draft" secondary size="small" :loading="isAiDrafting" :disabled="wb.busy.value || wb.aiTask.active || isPublished || !aiCanClick" @click="runAiDraft">
-                  {{ isAiDrafting ? `起草中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 资料起草' }}
-                </n-button>
-                <n-button
-                  v-if="!isPublished && hasBody"
-                  id="toggle-ai-refine-btn"
-                  secondary
-                  size="small"
-                  :type="refineOpen ? 'primary' : 'default'"
-                  :loading="isAiRefining"
-                  :disabled="wb.busy.value || (wb.aiTask.active && !isAiRefining)"
-                  @click="refineOpen = !refineOpen"
-                >
-                  {{ isAiRefining ? `微调中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 局部微调' }}
-                </n-button>
-                <n-button
-                  v-if="itemVersions.length > 0"
-                  id="open-versions-btn"
-                  quaternary
-                  size="small"
-                  :disabled="wb.busy.value"
-                  @click="versionsModalOpen = true"
-                >
-                  历史版本 ({{ itemVersions.length }})
-                </n-button>
-                <n-button id="copy-draft-btn" secondary size="small" :disabled="wb.busy.value" @click="copyBody">
-                  复制正文
-                </n-button>
-                <n-button id="export-draft" quaternary size="small" :disabled="wb.busy.value || !hasBody" @click="exportTxt">
-                  导出 TXT
-                </n-button>
-                <n-button v-if="!isPublished" id="clear-body-btn" quaternary size="small" :disabled="wb.busy.value || !hasBody" @click="clearEditorBody">
-                  清空正文
-                </n-button>
-                <n-button v-if="!isPublished" id="exit-studio-draft-btn" quaternary size="small" :disabled="wb.busy.value" @click="exitCurrentStudio">
-                  腾空退出
-                </n-button>
-                <n-button v-if="!isPublished" id="archive-draft-btn" quaternary size="small" :disabled="wb.busy.value" @click="archiveItem">
-                  移入归档
-                </n-button>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                <template v-if="!isPublished">
+                  <n-button id="save-draft" attr-type="submit" type="primary" size="small" :disabled="wb.busy.value || isStreamingDraft || !wb.editorDirty.value">
+                    保存修改
+                  </n-button>
+                  <ModelSelector id="studio-model-selector" :wb="wb" />
+                  <n-button
+                    v-if="!hasBody"
+                    id="ai-draft"
+                    secondary
+                    size="small"
+                    :loading="isAiDrafting"
+                    :disabled="wb.busy.value || wb.aiTask.active || !aiCanClick"
+                    @click="runAiDraft"
+                  >
+                    {{ isAiDrafting ? `起草中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 资料起草' }}
+                  </n-button>
+                  <n-button
+                    v-else
+                    id="toggle-ai-refine-btn"
+                    secondary
+                    size="small"
+                    :type="refineOpen ? 'primary' : 'default'"
+                    :loading="isAiRefining"
+                    :disabled="wb.busy.value || (wb.aiTask.active && !isAiRefining)"
+                    @click="refineOpen = !refineOpen"
+                  >
+                    {{ isAiRefining ? `微调中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 局部微调' }}
+                  </n-button>
+                  <n-button id="copy-draft-btn" secondary size="small" :disabled="wb.busy.value || isStreamingDraft" @click="copyBody">
+                    复制正文
+                  </n-button>
+                </template>
+                <template v-else>
+                  <n-button id="copy-draft-btn" secondary size="small" :disabled="wb.busy.value" @click="copyBody">
+                    复制正文
+                  </n-button>
+                  <n-button id="export-draft" quaternary size="small" :disabled="wb.busy.value || !hasBody" @click="exportTxt">
+                    导出 TXT
+                  </n-button>
+                  <n-button v-if="itemVersions.length > 0" id="open-versions-btn" quaternary size="small" :disabled="wb.busy.value" @click="versionsModalOpen = true">
+                    历史版本 ({{ itemVersions.length }})
+                  </n-button>
+                </template>
               </div>
-              <span id="body-count" class="muted-label">{{ bodyLen }} 字</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                <span id="body-count" class="muted-label">{{ bodyLen }} 字</span>
+                <n-dropdown
+                  v-if="!isPublished"
+                  trigger="click"
+                  placement="top-end"
+                  :options="moreMenuOptions"
+                  :disabled="wb.busy.value || isStreamingDraft"
+                  @select="handleMoreMenuSelect"
+                >
+                  <n-button id="studio-more-btn" quaternary size="small" :disabled="wb.busy.value || isStreamingDraft">
+                    更多 ⋯
+                  </n-button>
+                </n-dropdown>
+              </div>
             </div>
 
             <div v-if="refineSummary" id="ai-refine-summary" class="refine-summary-banner" role="status">
-              <span>已按指令完成局部微调：{{ refineSummary }}（改前内容已自动保留在「历史版本」中）</span>
+              <span>已按指令完成微调：{{ refineSummary }}（改前内容可在「更多 → 历史版本」找回）</span>
               <n-button quaternary size="tiny" @click="refineSummary = ''">知道了</n-button>
             </div>
 
             <div v-if="!isPublished && hasBody && refineOpen" id="ai-refine-panel" class="ios-inset-panel refine-panel">
-              <div class="ios-header-row" style="gap:8px;flex-wrap:wrap;">
-                <strong style="font-size:13.5px;color:#1d1d1f;">AI 局部微调</strong>
-                <span class="muted-label" style="font-size:12px;">保留已有事实与资料依据，微调前自动保留旧稿快照</span>
-              </div>
-              <div class="refine-chips">
-                <button
-                  v-for="(preset, idx) in REFINE_PRESETS"
-                  :key="preset"
-                  :id="`refine-preset-${idx}`"
-                  type="button"
-                  class="refine-chip-btn"
-                  :disabled="wb.busy.value || wb.aiTask.active"
-                  @click="refineInstruction = preset"
-                >
-                  {{ preset }}
-                </button>
-              </div>
               <div class="refine-input-row">
                 <n-input
                   id="ai-refine-instruction"
                   v-model:value="refineInstruction"
                   size="small"
                   maxlength="300"
-                  placeholder="输入一句微调要求，例如：把开头改成痛点提问，保留原题和公式"
+                  placeholder="输入一句修改要求，例如：把开头改得更有悬念，保留原题和公式"
                   :disabled="wb.busy.value || wb.aiTask.active"
                   @keydown.enter.prevent="runAiRefine"
                 />
@@ -231,9 +228,8 @@
               v-if="wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask !== 'verify'"
               :label="wb.aiTask.label"
               :steps="wb.aiTask.steps"
+              :status-text="streamStatusText"
               :elapsed-sec="wb.aiTask.elapsedSec"
-              :recovered="wb.aiTask.recovered"
-              :model-label="wb.activeModelLabel.value"
               compact
             />
           </form>
@@ -265,16 +261,12 @@
         </div>
 
         <!-- 页签 2：确认并送入待发布 -->
-        <div v-show="wb.studioTab.value === 'check'" id="studio-tab-check" style="display:flex;flex-direction:column;gap:16px;">
-          <p class="muted-label" style="font-size:13.5px;color:#48484a;">
-            写完正文后，点击「运行发布前检查」统一检查格式缺失与引用原句（可按需勾选 AI 对照核查），确认无误即可送去「发布管理」。
-          </p>
-
-          <div style="display:flex;flex-direction:column;gap:10px;">
-            <strong style="font-size:14px;">关联知识库资料（<span id="reference-count">{{ linkedSources.length }}</span>）</strong>
-            <div id="editor-sources" style="display:flex;flex-direction:column;gap:8px;">
+        <div v-show="wb.studioTab.value === 'check'" id="studio-tab-check" style="display:flex;flex-direction:column;gap:14px;">
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <strong style="font-size:13.5px;color:#48484a;">关联资料（<span id="reference-count">{{ linkedSources.length }}</span>）</strong>
+            <div id="editor-sources" style="display:flex;flex-direction:column;gap:6px;">
               <p v-if="!linkedSources.length" class="muted-label">暂无关联资料，可前往「知识库」补充。</p>
-              <div v-for="refEntry in linkedSources" :key="refEntry.id" class="ios-row" style="padding:10px 14px;">
+              <div v-for="refEntry in linkedSources" :key="refEntry.id" class="ios-row" style="padding:8px 12px;">
                 <div style="display:flex;align-items:center;gap:8px;">
                   <AppIcon name="book" />
                   <a v-if="refEntry.url" :href="refEntry.url" class="muted-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">{{ refEntry.title }}</a>
@@ -284,22 +276,21 @@
             </div>
           </div>
 
-          <div class="ios-inset-panel" style="gap:10px;">
-            <label style="display:flex;align-items:center;gap:10px;cursor:pointer;">
-              <input
-                id="ai-verify-toggle"
-                v-model="aiVerifyChecked"
-                type="checkbox"
-                class="ios-checkbox"
-                :disabled="wb.busy.value || isPublished || !validText || !aiCanClick"
-              />
-              <span style="font-size:13.5px;">同时用 AI 对照知识库核查事实与数字（需联网，按实际 Token 计入今日用量）</span>
-            </label>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div class="ios-inset-panel" style="gap:10px;padding:12px 14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
               <n-button id="review-draft" secondary size="small" :loading="wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask === 'verify'" :disabled="wb.busy.value || wb.aiTask.active || isPublished || !validText" @click="runReview">
                 {{ (wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask === 'verify') ? `核查中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : '运行发布前检查' }}
               </n-button>
-              <span class="muted-label" style="flex:1;">先过本地防错检查（有阻断项不花钱），再按需用 AI 比对资料真伪</span>
+              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
+                <input
+                  id="ai-verify-toggle"
+                  v-model="aiVerifyChecked"
+                  type="checkbox"
+                  class="ios-checkbox"
+                  :disabled="wb.busy.value || isPublished || !validText || !aiCanClick"
+                />
+                <span style="font-size:13px;color:#48484a;">附加 AI 对照资料核查</span>
+              </label>
             </div>
           </div>
 
@@ -308,18 +299,51 @@
             :label="wb.aiTask.label"
             :steps="wb.aiTask.steps"
             :elapsed-sec="wb.aiTask.elapsedSec"
-            :recovered="wb.aiTask.recovered"
-            :model-label="wb.activeModelLabel.value"
             compact
           />
 
           <div id="review-results">
-            <p v-if="!item?.review" class="muted-label">尚未运行检查。编辑完成后点击上方「运行发布前检查」。</p>
-            <ul v-else class="check-list">
-              <li v-for="(chk, idx) in (item.review?.checks || [])" :key="idx" class="check-item" :class="chk.level">
-                {{ chk.message }}
-              </li>
-            </ul>
+            <p v-if="!item?.review" class="muted-label">点击上方「运行发布前检查」，通过后即可送入待发布。</p>
+            <div v-else class="check-list review-compact-wrap">
+              <div class="review-summary-bar" :class="reviewBlockers.length ? 'is-blocked' : 'is-passed'">
+                <div class="review-summary-main">
+                  <span class="review-status-dot" aria-hidden="true"></span>
+                  <strong>
+                    {{ reviewBlockers.length ? `需先修复 ${reviewBlockers.length} 项必改问题` : '检查已通过，可确认进入待发布' }}
+                  </strong>
+                  <span v-if="reviewDetails.length" class="review-summary-meta">
+                    · {{ reviewDetails.length }} 条明细
+                  </span>
+                </div>
+                <n-button
+                  v-if="reviewDetails.length"
+                  id="toggle-review-details-btn"
+                  quaternary
+                  size="tiny"
+                  @click="reviewDetailsOpen = !reviewDetailsOpen"
+                >
+                  {{ reviewDetailsOpen ? '收起明细' : '查看明细' }}
+                </n-button>
+              </div>
+
+              <ul v-if="reviewBlockers.length" class="review-detail-list is-blocker-list">
+                <li v-for="(chk, idx) in reviewBlockers" :key="`b-${idx}`" class="review-detail-row blocker">
+                  <span class="review-detail-dot" aria-hidden="true"></span>
+                  <span>{{ chk.message }}</span>
+                </li>
+              </ul>
+
+              <ul v-if="reviewDetailsOpen && reviewDetails.length" id="review-details-list" class="review-detail-list">
+                <li v-for="(chk, idx) in reviewDetails" :key="`d-${idx}`" class="review-detail-row" :class="chk.level">
+                  <span class="review-detail-dot" aria-hidden="true"></span>
+                  <span>{{ chk.message }}</span>
+                </li>
+              </ul>
+
+              <p class="review-footnote">
+                检查仅核对格式与资料引文，发布前请人工复核核心事实与计算步骤。
+              </p>
+            </div>
           </div>
 
           <form v-if="!isPublished" id="approve-form" class="ios-inset-panel" style="gap:12px;" @submit.prevent="submitApprove">
@@ -406,8 +430,8 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue';
-import { NButton, NTag, NEmpty, NModal, NInput } from 'naive-ui';
+import { ref, computed, watch, nextTick } from 'vue';
+import { NButton, NTag, NEmpty, NModal, NInput, NDropdown } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
 import ModelSelector from '../components/ModelSelector.vue';
 import AiThinkingCard from '../components/AiThinkingCard.vue';
@@ -417,6 +441,7 @@ const props = defineProps({
   wb: { type: Object, required: true },
 });
 
+const editorBodyRef = ref(null);
 const editorError = ref('');
 const approveError = ref('');
 const aiVerifyChecked = ref(false);
@@ -425,12 +450,9 @@ const versionsModalOpen = ref(false);
 const refineOpen = ref(false);
 const refineInstruction = ref('');
 const refineSummary = ref('');
-const REFINE_PRESETS = [
-  '开头更有悬念',
-  '精简压缩到 400 字内',
-  '语气更接地气',
-  '结尾加互动引导',
-];
+const isStreamingDraft = ref(false);
+const streamStatusText = ref('');
+const reviewDetailsOpen = ref(false);
 
 const item = computed(() => props.wb.currentItem.value);
 const isPublished = computed(() => item.value?.status === 'published');
@@ -438,6 +460,42 @@ const isApproved = computed(() => item.value?.status === 'approved');
 const itemVersions = computed(() => Array.isArray(item.value?.versions) ? item.value.versions : []);
 const isAiDrafting = computed(() => props.wb.aiTask.active && props.wb.aiTask.page === 'studio' && props.wb.aiTask.subTask === 'draft');
 const isAiRefining = computed(() => props.wb.aiTask.active && props.wb.aiTask.page === 'studio' && props.wb.aiTask.subTask === 'refine');
+
+const moreMenuOptions = computed(() => {
+  const opts = [];
+  if (itemVersions.value.length > 0) {
+    opts.push({ label: `历史版本 (${itemVersions.value.length})`, key: 'versions' });
+  }
+  if (hasBody.value) {
+    opts.push({
+      label: '重新 AI 资料起草',
+      key: 'ai-draft',
+      disabled: !aiCanClick.value || props.wb.aiTask.active,
+    });
+  }
+  opts.push({ label: '导出 TXT', key: 'export', disabled: !hasBody.value });
+  opts.push({ type: 'divider', key: 'div-actions' });
+  opts.push({ label: '清空正文', key: 'clear', disabled: !hasBody.value });
+  opts.push({ label: '腾空退出', key: 'exit' });
+  opts.push({ label: '移入归档', key: 'archive', props: { style: 'color:#d03050;' } });
+  return opts;
+});
+
+function handleMoreMenuSelect(key) {
+  if (key === 'versions') versionsModalOpen.value = true;
+  else if (key === 'ai-draft') void runAiDraft();
+  else if (key === 'export') exportTxt();
+  else if (key === 'clear') clearEditorBody();
+  else if (key === 'exit') exitCurrentStudio();
+  else if (key === 'archive') archiveItem();
+}
+
+function scrollEditorToBottom() {
+  void nextTick(() => {
+    const el = editorBodyRef.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  });
+}
 const approvedCount = computed(() => (props.wb.state.value?.items || []).filter(i => i.status === 'approved' && !i.archived).length);
 const resumeItem = computed(() => {
   const active = (props.wb.state.value?.items || []).filter(i => !i.archived && !['published', 'approved'].includes(i.status));
@@ -456,8 +514,27 @@ const aiCanClick = computed(() => aiReady.value || aiServerReady.value);
 const aiUnavailableReason = computed(() => props.wb.connectionView.value?.reason || 'AI 暂不可用，请检查配置或刷新状态。');
 
 const checks = computed(() => item.value?.review?.checks || []);
+const reviewBlockers = computed(() => checks.value.filter(c => c.level === 'blocker'));
+const reviewDetails = computed(() => {
+  const redundantBoilerplate = [
+    /^AI 草稿尚未经过事实核查/,
+    /^本次检查只运行本地文字规则/,
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const chk of checks.value) {
+    if (chk.level === 'blocker') continue;
+    const raw = String(chk.message || '').trim();
+    if (!raw || redundantBoilerplate.some(re => re.test(raw))) continue;
+    const clean = raw.replace(/；不代表事实、版权或平台审核通过。?$/, '');
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    out.push({ level: chk.level, message: clean });
+  }
+  return out;
+});
 const reviewed = computed(() => Boolean(item.value?.review && item.value.review.revision === item.value.revision && !props.wb.editorDirty.value));
-const blocked = computed(() => checks.value.some(c => c.level === 'blocker'));
+const blocked = computed(() => reviewBlockers.value.length > 0);
 
 const saveLabel = computed(() => {
   if (!item.value) return '';
@@ -492,12 +569,26 @@ watch(() => item.value?.id, () => {
   refineOpen.value = false;
   refineInstruction.value = '';
   refineSummary.value = '';
+  reviewDetailsOpen.value = false;
 });
+
+watch(
+  [() => props.wb.pendingRefineInstruction.value, () => item.value?.id, () => hasBody.value],
+  ([pending]) => {
+    if (!pending || !item.value || isPublished.value || !hasBody.value) return;
+    refineOpen.value = true;
+    refineInstruction.value = pending;
+    props.wb.pendingRefineInstruction.value = '';
+    props.wb.showToast('已将诊断建议填入下方微调框，直接点「按指令微调」即可');
+  },
+  { immediate: true },
+);
 
 watch([() => item.value?.id, () => item.value?.revision], () => {
   humanConfirmed.value = false;
   editorError.value = '';
   approveError.value = '';
+  reviewDetailsOpen.value = false;
 });
 
 function versionSourceLabel(source) {
@@ -547,14 +638,37 @@ async function runAiDraft() {
       page: 'studio',
       subTask: 'draft',
       label: 'AI 资料起草',
-      steps: ['按定位检索并读取关联资料切片', '围绕真实依据组织标题、正文与引文标注', '校验格式并保存为新草稿'],
+      steps: ['检索匹配资料', '流式生成正文', '校验并保存草稿'],
       errorRef: editorError,
       task: async () => {
-        await props.wb.writeState(`/api/items/${encodeURIComponent(cur.id)}/ai-draft`, 'POST', {}, { editorRefresh: true });
-        refineSummary.value = '';
-        const afterData = props.wb.connectionData.value;
-        const modelLabel = afterData?.providerName && afterData?.model ? `（${afterData.providerName} · ${afterData.model}）` : '';
-        props.wb.showToast(`AI 草稿已保存${modelLabel}`);
+        const prevTitle = props.wb.editorTitle.value;
+        const prevBody = props.wb.editorBody.value;
+        isStreamingDraft.value = true;
+        streamStatusText.value = '正在准备资料并开始起草…';
+        try {
+          const nextState = await props.wb.requestSse(`/api/items/${encodeURIComponent(cur.id)}/ai-draft`, {
+            body: {},
+            onStatus: msg => { streamStatusText.value = msg; },
+            onDelta: delta => {
+              streamStatusText.value = '正在流式生成正文…';
+              if (typeof delta?.title === 'string' && delta.title) props.wb.editorTitle.value = delta.title;
+              if (typeof delta?.body === 'string') {
+                props.wb.editorBody.value = delta.body;
+                scrollEditorToBottom();
+              }
+            },
+          });
+          props.wb.applyServerState(nextState, { editorRefresh: true });
+          refineSummary.value = '';
+          props.wb.showToast('AI 草稿已生成并保存');
+        } catch (err) {
+          props.wb.editorTitle.value = prevTitle;
+          props.wb.editorBody.value = prevBody;
+          throw err;
+        } finally {
+          isStreamingDraft.value = false;
+          streamStatusText.value = '';
+        }
       },
     });
   } catch (error) {
@@ -569,7 +683,7 @@ async function runAiRefine() {
   if (!cur || props.wb.busy.value || props.wb.aiTask.active || cur.status === 'published' || !hasBody.value) return;
   const instruction = refineInstruction.value.trim();
   if (!instruction) {
-    editorError.value = '请先输入或点选一条微调指令。';
+    editorError.value = '请先输入一句修改要求。';
     return;
   }
   editorError.value = '';
@@ -589,17 +703,39 @@ async function runAiRefine() {
       page: 'studio',
       subTask: 'refine',
       label: 'AI 局部微调',
-      steps: ['读取当前正文、人设与绑定资料依据', '按你的微调指令定向优化表达', '保留改前快照并校验结果安全'],
+      steps: ['读取当前正文与资料依据', '流式改写正文', '校验并自动保留旧版'],
       errorRef: editorError,
       task: async () => {
-        const res = await props.wb.request(`/api/items/${encodeURIComponent(latestCur.id)}/ai-refine`, {
-          method: 'POST',
-          body: { instruction, expectedRevision: latestCur.revision },
-        });
-        props.wb.applyServerState(res.state, { editorRefresh: true });
-        refineSummary.value = typeof res?.changeSummary === 'string' ? res.changeSummary : '已按指令完成局部微调。';
-        refineInstruction.value = '';
-        props.wb.showToast('AI 局部微调已完成，改前版本已自动存档');
+        const prevTitle = props.wb.editorTitle.value;
+        const prevBody = props.wb.editorBody.value;
+        isStreamingDraft.value = true;
+        streamStatusText.value = '正在按指令微调正文…';
+        try {
+          const res = await props.wb.requestSse(`/api/items/${encodeURIComponent(latestCur.id)}/ai-refine`, {
+            body: { instruction, expectedRevision: latestCur.revision },
+            onStatus: msg => { streamStatusText.value = msg; },
+            onDelta: delta => {
+              streamStatusText.value = '正在流式改写正文…';
+              if (typeof delta?.title === 'string' && delta.title) props.wb.editorTitle.value = delta.title;
+              if (typeof delta?.body === 'string') {
+                props.wb.editorBody.value = delta.body;
+                scrollEditorToBottom();
+              }
+            },
+          });
+          props.wb.applyServerState(res.state, { editorRefresh: true });
+          refineSummary.value = typeof res?.changeSummary === 'string' ? res.changeSummary : '已按指令完成局部微调。';
+          refineInstruction.value = '';
+          refineOpen.value = false;
+          props.wb.showToast('AI 局部微调已完成，改前版本已自动存档');
+        } catch (err) {
+          props.wb.editorTitle.value = prevTitle;
+          props.wb.editorBody.value = prevBody;
+          throw err;
+        } finally {
+          isStreamingDraft.value = false;
+          streamStatusText.value = '';
+        }
       },
     });
   } catch (error) {
@@ -854,36 +990,12 @@ function submitApprove() {
 .refine-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 8px;
+  padding: 10px 12px;
 }
 
-.refine-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.refine-chip-btn {
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  background: #ffffff;
-  color: #1d1d1f;
-  border-radius: 999px;
-  padding: 4px 11px;
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.refine-chip-btn:hover:not(:disabled) {
-  border-color: #ff2442;
-  color: #ff2442;
-  background: rgba(255, 36, 66, 0.04);
-}
-
-.refine-chip-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.editor-canvas.is-streaming .editor-body-textarea {
+  background: rgba(255, 36, 66, 0.015);
 }
 
 .refine-input-row {
@@ -959,5 +1071,107 @@ function submitApprove() {
   word-break: break-word;
   max-height: 150px;
   overflow-y: auto;
+}
+
+.review-compact-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.review-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 13.5px;
+}
+
+.review-summary-bar.is-passed {
+  background: rgba(24, 160, 88, 0.08);
+  color: #0f7640;
+}
+
+.review-summary-bar.is-blocked {
+  background: rgba(220, 38, 38, 0.08);
+  color: #b91c1c;
+}
+
+.review-summary-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.review-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.review-summary-meta {
+  font-size: 12.5px;
+  opacity: 0.78;
+}
+
+.review-detail-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(118, 118, 128, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.review-detail-list.is-blocker-list {
+  background: rgba(220, 38, 38, 0.05);
+}
+
+.review-detail-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #3a3a3c;
+}
+
+.review-detail-row.blocker {
+  color: #b91c1c;
+  font-weight: 500;
+}
+
+.review-detail-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  margin-top: 7px;
+  flex-shrink: 0;
+  background: #8e8e93;
+}
+
+.review-detail-row.pass .review-detail-dot {
+  background: #18a058;
+}
+
+.review-detail-row.warning .review-detail-dot {
+  background: #d97706;
+}
+
+.review-detail-row.blocker .review-detail-dot {
+  background: #dc2626;
+}
+
+.review-footnote {
+  margin: 0;
+  font-size: 12px;
+  color: #8e8e93;
 }
 </style>

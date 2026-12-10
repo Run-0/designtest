@@ -491,3 +491,206 @@ test('小米 MiMo 非推理型号默认传 thinking:disabled 防止 1600 额度�
   assert.equal(lastBody.model, 'mimo-v2.6-flash');
   assert.deepEqual(lastBody.thinking, { type: 'disabled' });
 });
+
+test('流式 SSE：chat({ onDelta }) 逐块回调文本并正确计入用量，缺失 SSE usage 时保守估算不失败', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'ai-stream-sse-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bodies = [];
+  let mode = 'with_usage';
+
+  const makeSseResponse = chunks => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const text of chunks) controller.enqueue(encoder.encode(text));
+        controller.close();
+      },
+    });
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: name => (name.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null) },
+      body: stream,
+    };
+  };
+
+  const client = createAiClient({
+    directory,
+    clock: () => NOW,
+    protect: v => `ENC:${v}`,
+    unprotect: v => v.replace(/^ENC:/, ''),
+    fetchImpl: async (url, options = {}) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/chat/completions')) {
+        bodies.push(JSON.parse(options.body));
+        const lines = [
+          'data: {"choices":[{"delta":{"content":"{\\"status\\":\\"refined\\","}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"\\"title\\":\\"流式标题\\"}"}}]}\n\n',
+          mode === 'with_usage'
+            ? 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":20,"total_tokens":60}}\n\n'
+            : 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ];
+        return makeSseResponse(lines);
+      }
+      return response({}, 404);
+    },
+  });
+
+  await client.saveProvider({
+    id: 'MiMo',
+    baseUrl: 'https://api.xiaomimimo.com/v1',
+    apiKey: 'sk-mimo-stream-test-0001',
+    activate: true,
+    syncModels: false,
+    models: ['mimo-v2.6-flash'],
+  });
+
+  const deltas = [];
+  const res1 = await client.chat(MESSAGES, {
+    taskLabel: 'AI 局部微调',
+    onDelta: piece => deltas.push(piece),
+  });
+  assert.equal(bodies[0].stream, true);
+  assert.deepEqual(bodies[0].stream_options, { include_usage: true });
+  assert.equal(deltas.length, 2);
+  assert.equal(res1.message.content, '{"status":"refined","title":"流式标题"}');
+  assert.equal(res1.usage.totalTokens, 60);
+
+  mode = 'no_usage';
+  const res2 = await client.chat(MESSAGES, {
+    taskLabel: 'AI 资料起草',
+    onDelta: () => {},
+  });
+  assert.ok(res2.usage.promptTokens > 0 && res2.usage.completionTokens > 0);
+  const logs = client.listUsageLogs({ limit: 5 }).logs;
+  assert.equal(logs.length, 2);
+  assert.equal(logs[0].taskLabel, 'AI 资料起草');
+});
+
+test('chatVision：拒绝纯文本模型与超 1.5MB 大图，视觉模型正常识图且不在运行记录中存图片原数据', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'ai-vision-ocr-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const calls = [];
+  const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  const client = createAiClient({
+    directory,
+    clock: () => NOW,
+    protect: v => `ENC:${v}`,
+    unprotect: v => v.replace(/^ENC:/, ''),
+    fetchImpl: async (url, options = {}) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/chat/completions')) {
+        calls.push(JSON.parse(options.body));
+        return response({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '已知定积分 $\\int_0^1 x^2 dx = 1/3$' } }],
+          usage: { prompt_tokens: 420, completion_tokens: 28, total_tokens: 448 },
+        });
+      }
+      return response({}, 404);
+    },
+  });
+
+  // 1) DeepSeek 文本模型在发网前即拦截并提示切视觉模型
+  await client.saveProvider({
+    id: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com',
+    apiKey: 'sk-deepseek-text-only-0001',
+    activate: true,
+    syncModels: false,
+    models: ['deepseek-flash'],
+  });
+  const visionMessages = [
+    { role: 'system', content: '转写图片文字与公式' },
+    { role: 'user', content: [{ type: 'text', text: '请识别' }, { type: 'image_url', image_url: { url: TINY_PNG } }] },
+  ];
+  await assert.rejects(() => client.chatVision(visionMessages), /不支持看图/);
+  assert.equal(calls.length, 0);
+
+  // 2) 切换到支持视觉的 Qwen VL 模型
+  await client.saveProvider({
+    id: 'Qwen',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKey: 'sk-qwen-vl-test-00000001',
+    activate: true,
+    syncModels: false,
+    models: ['qwen-vl-max'],
+  });
+
+  // 超过 1.5 MB 图片在发网前被拒绝
+  const hugeImg = `data:image/jpeg;base64,${'A'.repeat(2_100_000)}`;
+  await assert.rejects(
+    () => client.chatVision([
+      { role: 'system', content: '转写' },
+      { role: 'user', content: [{ type: 'text', text: '识别' }, { type: 'image_url', image_url: { url: hugeImg } }] },
+    ]),
+    /1\.5 MB/,
+  );
+  assert.equal(calls.length, 0);
+
+  // 合法图片正常识图并记入运行记录
+  const res = await client.chatVision(visionMessages, { taskLabel: '图片/PDF 识图' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].max_tokens, 1600);
+  assert.match(res.message.content, /\\int_0\^1/);
+  const logs = client.listUsageLogs({ limit: 5 }).logs;
+  assert.equal(logs[0].taskLabel, '图片/PDF 识图');
+  assert.equal(logs[0].totalTokens, 448);
+  assert.equal(JSON.stringify(logs).includes('iVBORw0KGgo'), false, '运行记录不得存储 base64 图片原文');
+});
+
+test('错误原因透传：HTTP 429 透传服务商错误码与原因并脱敏密钥，写入运行记录', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'ai-429-detail-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  const client = createAiClient({
+    directory,
+    clock: () => NOW,
+    protect: v => `ENC:${v}`,
+    unprotect: v => v.replace(/^ENC:/, ''),
+    fetchImpl: async url => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/chat/completions')) {
+        return {
+          ok: false,
+          status: 429,
+          text: async () => JSON.stringify({
+            error: {
+              code: '1113',
+              message: '余额不足或无可用资源包,请充值。Bearer secret-token-abc123',
+            },
+          }),
+        };
+      }
+      return response({}, 404);
+    },
+  });
+
+  await client.saveProvider({
+    id: 'Zhipu',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    apiKey: 'zhipu-test-key-00000001',
+    activate: true,
+    syncModels: false,
+    models: ['glm-4.6v-flash'],
+  });
+
+  await assert.rejects(
+    () => client.chatVision([
+      { role: 'system', content: '转写' },
+      { role: 'user', content: [{ type: 'text', text: '识别' }, { type: 'image_url', image_url: { url: TINY_PNG } }] },
+    ]),
+    err => {
+      assert.match(err.message, /HTTP 429/);
+      assert.match(err.message, /\[1113\]/);
+      assert.match(err.message, /余额不足/);
+      assert.equal(err.message.includes('secret-token-abc123'), false, '报错透传必须脱敏 Bearer 凭据');
+      return true;
+    },
+  );
+  const logs = client.listUsageLogs({ limit: 5 }).logs;
+  assert.equal(logs[0].status, 'failed');
+  assert.match(logs[0].errorMessage, /\[1113\]/);
+});

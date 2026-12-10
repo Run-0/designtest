@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, copyFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -12,10 +12,10 @@ import {
   DEFAULT_DAILY_LIMIT_CNY,
   buildPresetProvidersList,
 } from './ai-client.mjs';
-import { generateAiDraft, refineAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources, diagnosePerformanceWithAi } from './ai-workflow.mjs';
+import { generateAiDraft, refineAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources, diagnosePerformanceWithAi, ocrImageToSourceText } from './ai-workflow.mjs';
 import { extractDocumentSource } from './document-importer.mjs';
 import { extractMetricsFromInput, matchImportedMetricRows } from './metrics-importer.mjs';
-import { createJsonStore } from './store.mjs';
+import { createJsonStore, validStoredState } from './store.mjs';
 import { createSqliteStore } from './sqlite-store.mjs';
 import { loadRuntimeConfig } from './env-config.mjs';
 import { createMailer } from './mailer.mjs';
@@ -34,9 +34,11 @@ const PUBLIC_FILES = new Map([
 ]);
 const ASSET_MIME_TYPES = {
   js: 'text/javascript; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8',
   svg: 'image/svg+xml',
   png: 'image/png',
+  wasm: 'application/wasm',
   woff2: 'font/woff2',
   woff: 'font/woff',
 };
@@ -67,6 +69,33 @@ function resolveStore({ store = null, dataFile = null, dbFile = null, env = {} }
 function json(res, status, value, extraHeaders = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders });
   res.end(JSON.stringify(value));
+}
+
+function wantsSse(req, url) {
+  return String(req.headers.accept || '').toLowerCase().includes('text/event-stream')
+    || url.searchParams.get('stream') === '1';
+}
+
+function beginSse(res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  let closed = false;
+  res.on('close', () => { closed = true; });
+  return {
+    send(event, data) {
+      if (closed || res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    },
+    end() {
+      if (closed || res.writableEnded) return;
+      closed = true;
+      res.end();
+    },
+  };
 }
 
 async function bodyOf(req, maxBytes = MAX_BODY) {
@@ -282,7 +311,7 @@ export function createApp({
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     try {
       if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//')) {
         throw new InputError('请求路径无效。', 400);
@@ -440,6 +469,35 @@ export function createApp({
             'Content-Disposition': `attachment; filename="solo-workspace-${new Date().toISOString().slice(0, 10)}.json"`,
           });
         }
+        if (req.method === 'POST' && url.pathname === '/api/import-backup') {
+          const input = await bodyOf(req, 12 * 1024 * 1024);
+          if (!validStoredState(input, activeStore.limits)) {
+            throw new InputError('备份文件格式无效、缺少必填字段或超出存储上限，未覆盖当前工作区。');
+          }
+          let backupCreated = false;
+          try {
+            if (typeof activeStore.createBackupSnapshot === 'function') {
+              backupCreated = Boolean(activeStore.createBackupSnapshot('import_backup'));
+            } else if (activeStore.location && existsSync(activeStore.location)) {
+              copyFileSync(activeStore.location, `${activeStore.location}.bak_before_import_backup.${Date.now()}`);
+              backupCreated = true;
+            }
+          } catch {
+            throw new InputError('导入前自动创建原库安全备份失败，为保护现有数据已中止恢复。', 500);
+          }
+          const restored = structuredClone(input);
+          restored.events = [
+            {
+              id: randomUUID(),
+              type: 'restore-backup',
+              message: `已从本地备份文件恢复工作区数据（共 ${restored.sources.length} 份资料、${restored.items.length} 条内容${backupCreated ? '，恢复前已自动备份原库' : ''}）。`,
+              createdAt: new Date().toISOString(),
+            },
+            ...(Array.isArray(restored.events) ? restored.events : []),
+          ].slice(0, activeStore.limits.maxEvents);
+          activeStore.save(restored, userId);
+          return json(res, 200, activeStore.load(userId));
+        }
         if (req.method === 'POST' && url.pathname === '/api/connection/key') {
           if (!scopedAi) throw new InputError('隔离测试服务不允许保存真实凭据。');
           const input = await bodyOf(req);
@@ -526,6 +584,24 @@ export function createApp({
           const input = await bodyOf(req, 3 * 1024 * 1024);
           if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('文件导入请求格式错误。');
           return json(res, 200, extractDocumentSource({ fileName: input.fileName, base64: input.base64 }));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/sources/ocr-image') {
+          const input = await bodyOf(req, 2.5 * 1024 * 1024);
+          if (!input || typeof input !== 'object' || Array.isArray(input)
+            || Object.keys(input).some(k => !['imageDataUrl', 'fileName', 'pageNumber'].includes(k))) {
+            throw new InputError('图片识图请求参数无效。');
+          }
+          if (!scopedAi?.chatVision) throw new InputError('隔离测试服务未配置视觉模型客户端。');
+          const availability = connectionStatus(userId).availability;
+          if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
+          return await runTrackedAiTask(userId, { task: 'ocr', page: 'sources', taskLabel: '图片/PDF 识图' }, async () => {
+            const result = await ocrImageToSourceText(scopedAi, {
+              imageDataUrl: input.imageDataUrl,
+              fileName: input.fileName,
+              pageNumber: input.pageNumber,
+            });
+            return json(res, 200, result);
+          });
         }
         if (req.method === 'POST' && url.pathname === '/api/report/import-preview') {
           const input = await bodyOf(req, 3 * 1024 * 1024);
@@ -631,27 +707,59 @@ export function createApp({
           const originalRevision = item.revision;
           const originalSources = JSON.stringify(beforeState.sources);
           const originalProfile = JSON.stringify(beforeState.profile);
+          const streamResponse = wantsSse(req, url);
           return await runTrackedAiTask(userId, { task: 'draft', page: 'studio', taskLabel: 'AI 资料起草' }, async () => {
-            const result = await generateAiDraft(scopedAi, structuredClone(beforeState), structuredClone(item));
-            const latestState = activeStore.load(userId);
-            const current = latestState.items.find(entry => entry.id === item.id);
-            if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(latestState.sources) !== originalSources || JSON.stringify(latestState.profile) !== originalProfile) {
-              throw new InputError('生成期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。', 409);
+            const sse = streamResponse ? beginSse(res) : null;
+            let lastTitle = '';
+            let lastBody = '';
+            try {
+              const result = await generateAiDraft(scopedAi, structuredClone(beforeState), structuredClone(item), sse ? {
+                onStatus: message => sse.send('status', { message }),
+                onStream: partial => {
+                  const nextTitle = typeof partial.title === 'string' ? partial.title : lastTitle;
+                  const nextBody = typeof partial.body === 'string' ? partial.body : lastBody;
+                  if (nextTitle !== lastTitle || nextBody !== lastBody) {
+                    lastTitle = nextTitle;
+                    lastBody = nextBody;
+                    sse.send('delta', { title: nextTitle, body: nextBody });
+                  }
+                },
+              } : {});
+              const latestState = activeStore.load(userId);
+              const current = latestState.items.find(entry => entry.id === item.id);
+              if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(latestState.sources) !== originalSources || JSON.stringify(latestState.profile) !== originalProfile) {
+                throw new InputError('生成期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。', 409);
+              }
+              const updated = mutate(latestState, 'PATCH', `/api/items/${item.id}`, {
+                title: result.title,
+                body: result.body,
+                versionSource: 'ai-draft',
+                versionNote: 'AI 重新起草前自动保留',
+              }, activeStore.limits);
+              const generated = updated.items.find(entry => entry.id === item.id);
+              generated.sourceIds = result.sourceIds;
+              generated.ai = result.ai;
+              const aiStatus = connectionStatus(userId);
+              updated.events.unshift({ id: randomUUID(), type: 'ai-draft', message: `「${result.title}」已通过「${aiStatus.providerName || aiStatus.provider} · ${aiStatus.model}」与本机资料读取工具起草，尚待人工核实，未发布。`, createdAt: new Date().toISOString() });
+              updated.events = updated.events.slice(0, activeStore.limits.maxEvents);
+              activeStore.save(updated, userId);
+              if (sse) {
+                sse.send('done', updated);
+                sse.end();
+                return;
+              }
+              return json(res, 200, updated);
+            } catch (error) {
+              if (sse) {
+                const payload = error instanceof InputError
+                  ? { error: error.message, status: error.status, ...(error.code ? { code: error.code } : {}), ...(error.details ? { details: error.details } : {}) }
+                  : { error: 'AI 起草没有完成，已保留原稿。', status: 500 };
+                sse.send('error', payload);
+                sse.end();
+                return;
+              }
+              throw error;
             }
-            const updated = mutate(latestState, 'PATCH', `/api/items/${item.id}`, {
-              title: result.title,
-              body: result.body,
-              versionSource: 'ai-draft',
-              versionNote: 'AI 重新起草前自动保留',
-            }, activeStore.limits);
-            const generated = updated.items.find(entry => entry.id === item.id);
-            generated.sourceIds = result.sourceIds;
-            generated.ai = result.ai;
-            const aiStatus = connectionStatus(userId);
-            updated.events.unshift({ id: randomUUID(), type: 'ai-draft', message: `「${result.title}」已通过「${aiStatus.providerName || aiStatus.provider} · ${aiStatus.model}」与本机资料读取工具起草，尚待人工核实，未发布。`, createdAt: new Date().toISOString() });
-            updated.events = updated.events.slice(0, activeStore.limits.maxEvents);
-            activeStore.save(updated, userId);
-            return json(res, 200, updated);
           });
         }
         const refineMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/ai-refine$/);
@@ -678,30 +786,66 @@ export function createApp({
           const originalRevision = item.revision;
           const originalSources = JSON.stringify(beforeState.sources);
           const originalProfile = JSON.stringify(beforeState.profile);
+          const streamResponse = wantsSse(req, url);
           return await runTrackedAiTask(userId, { task: 'refine', page: 'studio', taskLabel: 'AI 局部微调' }, async () => {
-            const result = await refineAiDraft(scopedAi, structuredClone(beforeState), structuredClone(item), { instruction: input.instruction });
-            const latestState = activeStore.load(userId);
-            const current = latestState.items.find(entry => entry.id === item.id);
-            if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(latestState.sources) !== originalSources || JSON.stringify(latestState.profile) !== originalProfile) {
-              throw new InputError('微调期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。', 409);
+            const sse = streamResponse ? beginSse(res) : null;
+            let lastTitle = '';
+            let lastBody = '';
+            try {
+              if (sse) sse.send('status', { message: '正在按你的要求局部微调…' });
+              const result = await refineAiDraft(scopedAi, structuredClone(beforeState), structuredClone(item), {
+                instruction: input.instruction,
+                ...(sse ? {
+                  onStream: partial => {
+                    const nextTitle = typeof partial.title === 'string' ? partial.title : lastTitle;
+                    const nextBody = typeof partial.body === 'string' ? partial.body : lastBody;
+                    if (nextTitle !== lastTitle || nextBody !== lastBody) {
+                      lastTitle = nextTitle;
+                      lastBody = nextBody;
+                      sse.send('delta', { title: nextTitle, body: nextBody });
+                    }
+                  },
+                } : {}),
+              });
+              const latestState = activeStore.load(userId);
+              const current = latestState.items.find(entry => entry.id === item.id);
+              if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(latestState.sources) !== originalSources || JSON.stringify(latestState.profile) !== originalProfile) {
+                throw new InputError('微调期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。', 409);
+              }
+              const cleanInst = String(input.instruction || '').trim().slice(0, 36);
+              const updated = mutate(latestState, 'PATCH', `/api/items/${item.id}`, {
+                title: result.title,
+                body: result.body,
+                versionSource: 'ai-refine',
+                versionNote: `微调前（指令：${cleanInst}）`,
+              }, activeStore.limits);
+              const aiStatus = connectionStatus(userId);
+              updated.events.unshift({
+                id: randomUUID(),
+                type: 'ai-refine',
+                message: `「${result.title}」已按指令完成 AI 局部微调（${aiStatus.providerName || aiStatus.provider} · ${aiStatus.model}）：${result.changeSummary}`,
+                createdAt: new Date().toISOString(),
+              });
+              updated.events = updated.events.slice(0, activeStore.limits.maxEvents);
+              activeStore.save(updated, userId);
+              const payload = { state: updated, changeSummary: result.changeSummary };
+              if (sse) {
+                sse.send('done', payload);
+                sse.end();
+                return;
+              }
+              return json(res, 200, payload);
+            } catch (error) {
+              if (sse) {
+                const payload = error instanceof InputError
+                  ? { error: error.message, status: error.status, ...(error.code ? { code: error.code } : {}) }
+                  : { error: 'AI 微调没有完成，已保留原稿。', status: 500 };
+                sse.send('error', payload);
+                sse.end();
+                return;
+              }
+              throw error;
             }
-            const cleanInst = String(input.instruction || '').trim().slice(0, 36);
-            const updated = mutate(latestState, 'PATCH', `/api/items/${item.id}`, {
-              title: result.title,
-              body: result.body,
-              versionSource: 'ai-refine',
-              versionNote: `微调前（指令：${cleanInst}）`,
-            }, activeStore.limits);
-            const aiStatus = connectionStatus(userId);
-            updated.events.unshift({
-              id: randomUUID(),
-              type: 'ai-refine',
-              message: `「${result.title}」已按指令完成 AI 局部微调（${aiStatus.providerName || aiStatus.provider} · ${aiStatus.model}）：${result.changeSummary}`,
-              createdAt: new Date().toISOString(),
-            });
-            updated.events = updated.events.slice(0, activeStore.limits.maxEvents);
-            activeStore.save(updated, userId);
-            return json(res, 200, { state: updated, changeSummary: result.changeSummary });
           });
         }
         const reviewMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/review$/);
@@ -794,7 +938,7 @@ export function createApp({
           return res.end(readFileSync(distHtml));
         }
       }
-      const assetMatch = url.pathname.match(/^\/assets\/([a-zA-Z0-9._-]+\.(?:js|css|svg|png|woff2?))$/);
+      const assetMatch = url.pathname.match(/^\/assets\/([a-zA-Z0-9._-]+\.(?:m?js|css|svg|png|wasm|woff2?))$/);
       if (req.method === 'GET' && assetMatch && !assetMatch[1].includes('..')) {
         const assetsDir = join(ROOT, 'dist', 'assets');
         const target = resolve(assetsDir, assetMatch[1]);

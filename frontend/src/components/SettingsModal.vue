@@ -637,6 +637,17 @@
                 <n-button id="download-backup-btn" size="small" secondary :disabled="wb.busy.value" @click="triggerBackupDownload">
                   下载个人备份 (.json)
                 </n-button>
+                <n-button id="restore-backup-btn" size="small" secondary :disabled="wb.busy.value" @click="openBackupFilePicker">
+                  从备份恢复 (.json)
+                </n-button>
+                <input
+                  id="restore-backup-input"
+                  ref="backupFileInputRef"
+                  type="file"
+                  accept=".json,application/json"
+                  style="display:none;"
+                  @change="onBackupFileSelected"
+                />
                 <n-button v-if="isMultiTenant" id="logout-btn" size="small" secondary :disabled="wb.busy.value" @click="wb.logoutAccount(false)">
                   退出登录
                 </n-button>
@@ -644,6 +655,7 @@
                   退出所有设备
                 </n-button>
               </div>
+              <p v-if="backupError" id="restore-backup-error" class="form-error" role="alert" style="margin-top:6px;">{{ backupError }}</p>
             </div>
 
             <form v-if="isMultiTenant" id="change-password-form" class="ios-inset-panel" style="gap:12px;" @submit.prevent="submitPasswordChange">
@@ -723,6 +735,8 @@ const passwordForm = reactive({
   confirmPassword: '',
 });
 const passwordError = ref('');
+const backupFileInputRef = ref(null);
+const backupError = ref('');
 
 const profileForm = reactive({
   name: '',
@@ -1403,8 +1417,52 @@ async function removeCurrentProvider(action) {
 }
 
 function triggerBackupDownload() {
-  props.wb.runAction(null, async () => {
+  backupError.value = '';
+  props.wb.runAction(backupError, async () => {
     await props.wb.downloadWorkspaceBackup();
+  });
+}
+
+function openBackupFilePicker() {
+  backupError.value = '';
+  if (backupFileInputRef.value) {
+    backupFileInputRef.value.value = '';
+    backupFileInputRef.value.click();
+  }
+}
+
+async function onBackupFileSelected(event) {
+  const file = event?.target?.files?.[0];
+  if (!file) return;
+  backupError.value = '';
+  if (file.size > 12 * 1024 * 1024) {
+    backupError.value = '备份文件不能超过 12 MB。';
+    return;
+  }
+  let parsed;
+  try {
+    const raw = await file.text();
+    parsed = JSON.parse(raw);
+  } catch {
+    backupError.value = '所选文件不是有效的 JSON 备份文件。';
+    return;
+  }
+  const sourceCount = Array.isArray(parsed?.sources) ? parsed.sources.length : 0;
+  const itemCount = Array.isArray(parsed?.items) ? parsed.items.length : 0;
+  if (!parsed || parsed.schemaVersion !== 1 || !parsed.profile || !Array.isArray(parsed.sources) || !Array.isArray(parsed.items)) {
+    backupError.value = '备份文件缺少必要字段，请确认是由本工作台导出的 .json 文件。';
+    return;
+  }
+  const ok = await props.wb.confirmAction({
+    title: '确认从备份恢复工作区？',
+    content: `即将导入「${file.name}」（含 ${sourceCount} 份资料、${itemCount} 条内容）并替换当前工作区内容。恢复前系统会自动把当前数据库额外保存一份 .bak 备份，确定继续吗？`,
+    positiveText: '确认恢复',
+    type: 'warning',
+  });
+  if (!ok) return;
+  await props.wb.runAction(backupError, async () => {
+    await props.wb.restoreWorkspaceBackup(parsed);
+    syncProfileFromState();
   });
 }
 

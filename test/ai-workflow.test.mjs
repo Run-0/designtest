@@ -16,6 +16,7 @@ import {
   verifyDraftAgainstSources,
   diagnosePerformanceWithAi,
   refineAiDraft,
+  extractPartialJsonStringFields,
 } from '../ai-workflow.mjs';
 
 // 全部为模拟响应与隔离目录；不调用外部模型、不读取真实数据或凭据。
@@ -1092,4 +1093,21 @@ test('refineAiDraft：按指令局部微调正文、传入 taskLabel 与绑定�
   // 模型返回截断或非法的 status 时拒绝
   f.replies = [JSON.stringify({ status: 'draft', title: '错误状态', body: BODY, changeSummary: '无' })];
   await assert.rejects(() => refineAiDraft(f.ai, f.state, item, { instruction: '语气更接地气' }), /返回结构无效/);
+});
+
+test('extractPartialJsonStringFields：增量解析未闭合 JSON 的顶层标题与正文，正确解码转义并忽略嵌套字段', () => {
+  const chunk1 = '{"status":"draft","title":"第一\\u7ae0';
+  assert.deepEqual(extractPartialJsonStringFields(chunk1), { title: '第一章' });
+
+  const chunk2 = '{"status":"draft","title":"标题\\"A\\"","body":"第一段\\n第二段[1]末尾\\u4e';
+  assert.deepEqual(extractPartialJsonStringFields(chunk2), {
+    title: '标题"A"',
+    body: '第一段\n第二段末尾',
+  });
+
+  const withNested = '{"status":"draft","title":"外层标题","citations":[{"title":"嵌套标题","body":"嵌套正文"}],"body":"外层正文"}';
+  assert.deepEqual(extractPartialJsonStringFields(withNested), {
+    title: '外层标题',
+    body: '外层正文',
+  });
 });

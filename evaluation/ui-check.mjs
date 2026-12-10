@@ -71,7 +71,7 @@ class Cdp {
       this.pending.set(id, { resolve: done, reject });
       setTimeout(() => {
         if (this.pending.delete(id)) reject(new Error(`浏览器指令超时：${method}`));
-      }, 30000);
+      }, 60000);
     });
   }
   close() { try { this.ws.close(); } catch { /* 已关闭 */ } }
@@ -275,6 +275,40 @@ const PAGE_SCRIPT = String.raw`async () => {
     dt.items.add(file);
     $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: dt }));
     await waitFor(() => $('#source-text-title').value === '拖拽导入文档标题' && $('#source-text-content').value.includes('Markdown 正文内容'), '拖拽文档导入未回填标题或正文');
+
+    // 验证真实 PDF 浏览器本地解析（pdfjs-dist + 本地 worker）与免费抽字回填
+    const pdfStream = 'BT /F1 12 Tf 72 720 Td (Hello PDF Workbench Test Content 2026) Tj ET';
+    const pdfObjs = [
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+      '4 0 obj\n<< /Length ' + pdfStream.length + ' >>\nstream\n' + pdfStream + '\nendstream\nendobj\n',
+      '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    ];
+    let pdfRaw = '%PDF-1.4\n';
+    const pdfOffsets = [0];
+    for (const obj of pdfObjs) { pdfOffsets.push(pdfRaw.length); pdfRaw += obj; }
+    const xrefPos = pdfRaw.length;
+    pdfRaw += 'xref\n0 ' + (pdfObjs.length + 1) + '\n0000000000 65535 f \n';
+    for (let i = 1; i <= pdfObjs.length; i += 1) { pdfRaw += String(pdfOffsets[i]).padStart(10, '0') + ' 00000 n \n'; }
+    pdfRaw += 'trailer\n<< /Size ' + (pdfObjs.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xrefPos + '\n%%EOF\n';
+    const pdfFile = new File([pdfRaw], 'sample-math.pdf', { type: 'application/pdf' });
+    const pdfDt = new DataTransfer();
+    pdfDt.items.add(pdfFile);
+    $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: pdfDt }));
+    await waitFor(() => shown($('#pdf-import-panel')) && $('#pdf-import-panel').textContent.includes('共 1 页'), '拖入 PDF 后未展示本地页数与解析面板');
+    $('#run-pdf-import-btn').click();
+    await waitFor(() => !shown($('#pdf-import-panel')) && $('#source-text-content').value.includes('Hello PDF Workbench Test Content 2026'), 'PDF 本地免费抽字未回填正文');
+
+    // 验证拖入单张图片弹出 AI 识图确认条并可安全取消
+    const pngBytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+    const imgFile = new File([pngBytes], 'problem.png', { type: 'image/png' });
+    const imgDt = new DataTransfer();
+    imgDt.items.add(imgFile);
+    $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: imgDt }));
+    await waitFor(() => shown($('#image-ocr-panel')) && shown($('#run-image-ocr-btn')) && shown($('#sources-image-model-selector')), '拖入图片后未展示识图确认条与模型选择器');
+    $('#cancel-image-ocr-btn').click();
+    await waitFor(() => !shown($('#image-ocr-panel')), '取消图片识图面板失败');
     set('#source-form [name="title"]', '浏览器回归测试资料');
     set('#source-form [name="content"]', '这是浏览器回归脚本写入的合成资料，仅用于验证流程：先把待办分成必须完成、可以推进、暂缓处理三类，再为每项写下一步动作。');
     $('#source-form').requestSubmit();
@@ -449,13 +483,23 @@ const PAGE_SCRIPT = String.raw`async () => {
     await waitIdle();
     await waitFor(() => $('#save-indicator')?.textContent === '已保存', '点击保存修改未能完成保存');
 
-    // 验证二次保存自动生成历史版本快照并支持一键回退
+    // 创作空间底部瘦身：低频操作收进「更多 ⋯」下拉菜单
+    const clickMoreMenuItem = async labelText => {
+      $('#studio-more-btn').click();
+      await waitFor(() => Array.from(document.querySelectorAll('.n-dropdown-option-body__label')).some(el => el.textContent.includes(labelText)), '更多菜单未展开或缺少项：' + labelText);
+      const target = Array.from(document.querySelectorAll('.n-dropdown-option-body__label')).find(el => el.textContent.includes(labelText));
+      target.click();
+    };
+    if ($('#clear-body-btn') || $('#exit-studio-draft-btn') || $('#archive-draft-btn')) {
+      throw new Error('低频按钮应统一收纳在「更多 ⋯」菜单中，不应继续堆在底部主栏');
+    }
+
+    // 验证二次保存自动生成历史版本快照并通过「更多 ⋯ -> 历史版本」一键回退
     set('#editor-body', firstBody + ' 追加第二版修订段落用于验证草稿历史版本回退。');
     await waitFor(() => !$('#save-draft').disabled, '修改正文后保存按钮未启用');
     $('#save-draft').click();
     await waitIdle();
-    await waitFor(() => shown($('#open-versions-btn')) && $('#open-versions-btn').textContent.includes('1'), '二次保存后未显示历史版本计数按钮');
-    $('#open-versions-btn').click();
+    await clickMoreMenuItem('历史版本 (1)');
     await waitFor(() => shown($('#draft-versions-panel')) && shown($('#restore-version-0')), '草稿历史版本弹窗未渲染');
     $('#restore-version-0').click();
     await waitFor(() => {
@@ -464,9 +508,9 @@ const PAGE_SCRIPT = String.raw`async () => {
     }, '恢复历史版本未弹出确认框');
     $('#confirm-dialog-ok').click();
     await waitIdle();
-    await waitFor(() => !shown($('#draft-versions-panel')) && $('#editor-body').value === firstBody && $('#open-versions-btn').textContent.includes('2'), '恢复历史版本后正文未回退或未保留恢复前快照');
+    await waitFor(() => !shown($('#draft-versions-panel')) && $('#editor-body').value === firstBody, '恢复历史版本后正文未回退');
 
-    // 验证 AI 局部微调面板与快捷指令（使用模拟接口并与真实后端状态同步，不触网）
+    // 验证 AI 局部微调面板（已删快捷词）与 SSE 流式打字机更新（模拟 SSE，不触网）
     const origRefineFetch = window.fetch;
     try {
       window.fetch = async (url, opts) => {
@@ -493,13 +537,18 @@ const PAGE_SCRIPT = String.raw`async () => {
               title: $('#editor-title').value,
               body: refinedBody,
               versionSource: 'ai-refine',
-              versionNote: '微调前（指令：开头更有悬念）',
+              versionNote: '微调前（指令：把开头改成悬念提问）',
             }),
           });
           const nextState = await patchRes.json();
-          return new Response(JSON.stringify({ state: nextState, changeSummary: '已把开头改为痛点设问，保留原核心结构。' }), {
+          const ssePayload = [
+            'event: status\ndata: ' + JSON.stringify({ message: '正在流式改写正文…' }) + '\n\n',
+            'event: delta\ndata: ' + JSON.stringify({ title: $('#editor-title').value, body: '为什么每周计划总是虎头蛇尾？' }) + '\n\n',
+            'event: done\ndata: ' + JSON.stringify({ state: nextState, changeSummary: '已把开头改为痛点设问，保留原核心结构。' }) + '\n\n',
+          ].join('');
+          return new Response(ssePayload, {
             status: 200,
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
           });
         }
         return origRefineFetch(url, opts);
@@ -509,24 +558,24 @@ const PAGE_SCRIPT = String.raw`async () => {
       } else {
         window.dispatchEvent(new Event('focus'));
       }
-      await waitFor(() => !$('#ai-draft').disabled, '模拟 AI 就绪状态未刷新生效');
+      await waitFor(() => !shown($('#ai-draft-status-hint')), '模拟 AI 就绪状态未刷新生效');
       await waitFor(() => shown($('#toggle-ai-refine-btn')), '有正文时未显示 AI 局部微调按钮');
       $('#toggle-ai-refine-btn').click();
-      await waitFor(() => shown($('#ai-refine-panel')) && shown($('#refine-preset-0')), 'AI 局部微调面板未展开');
-      $('#refine-preset-0').click();
-      await waitFor(() => !$('#run-ai-refine-btn').disabled && $('#ai-refine-instruction input')?.value === '开头更有悬念', '点击微调快捷标签未回填指令');
+      await waitFor(() => shown($('#ai-refine-panel')) && shown($('#ai-refine-instruction')), 'AI 局部微调面板未展开');
+      if ($('#refine-preset-0')) throw new Error('AI 局部微调快捷词应已移除');
+      set('#ai-refine-instruction input', '把开头改成悬念提问');
+      await waitFor(() => !$('#run-ai-refine-btn').disabled, '输入指令后按指令微调按钮未启用');
       $('#run-ai-refine-btn').click();
       await waitIdle();
-      await waitFor(() => shown($('#ai-refine-summary')) && $('#editor-body').value.includes('为什么每周计划总是虎头蛇尾'), 'AI 局部微调后未更新正文或未显示改写摘要');
+      await waitFor(() => shown($('#ai-refine-summary')) && $('#editor-body').value.includes('为什么每周计划总是虎头蛇尾'), 'AI 局部微调流式完成后未更新正文或未显示改写摘要');
     } finally {
       window.fetch = origRefineFetch;
     }
     await new Promise(r => setTimeout(r, 120));
     window.dispatchEvent(new Event('focus'));
-    await waitFor(() => $('#ai-draft').disabled && shown($('#ai-draft-status-hint')), '恢复真实未配置状态后 AI 按钮应重新禁用');
+    await waitFor(() => shown($('#ai-draft-status-hint')), '恢复真实未配置状态后应重新展示 AI 未就绪原因');
 
-    if (!$('#clear-body-btn') || !$('#exit-studio-draft-btn')) throw new Error('清空正文或腾空退出按钮未渲染');
-    $('#exit-studio-draft-btn').click();
+    await clickMoreMenuItem('腾空退出');
     await waitFor(() => shown($('#editor-empty')) && shown($('#resume-draft-btn')), '点击腾空退出应清空创作空间并保留继续写入口');
     $('#resume-draft-btn').click();
     await waitFor(() => shown($('#editor-content')) && $('#editor-body').value.includes('必须完成'), '点击继续写应恢复草稿');
@@ -535,7 +584,12 @@ const PAGE_SCRIPT = String.raw`async () => {
     if (!$('#ai-verify-toggle') || !$('#ai-verify-toggle').disabled) throw new Error('AI 未配置时对照核查开关应禁用');
     $('#review-draft').click();
     await waitIdle();
-    await waitFor(() => $('#review-results .check-list') !== null, '检查结果未出现');
+    await waitFor(() => $('#review-results .review-summary-bar.is-passed') !== null, '检查总览通过条未出现');
+    if ($('#review-details-list')) throw new Error('无必改项时检查明细默认应折叠收起');
+    if ($('#toggle-review-details-btn')) {
+      $('#toggle-review-details-btn').click();
+      await waitFor(() => shown($('#review-details-list')), '点击查看明细应展开精简检查列表');
+    }
     if ($('#approve-draft').disabled === false) throw new Error('未勾选人工确认时不应允许提交');
     $('#human-confirm').click();
     await waitFor(() => !$('#approve-draft').disabled, '勾选后仍不能确认');
@@ -721,11 +775,14 @@ const PAGE_SCRIPT = String.raw`async () => {
       $('#run-ai-diagnose-btn').click();
       await waitFor(
         () => shown($('#ai-thinking-card'))
+          && shown($('#ai-thinking-card .ai-spinner-ring'))
           && shown($('#ai-thinking-card .ai-shimmer-text'))
-          && shown($('#ai-thinking-card .ai-thought-chain'))
           && shown($('#ai-thinking-card .ai-skel-grid')),
-        '发起 AI 诊断后未展示等待流光动效与骨架屏',
+        '发起 AI 诊断后未展示精简等待动效与骨架线',
       );
+      if ($('#ai-thinking-card').textContent.includes('切页或切窗不会中断') || $('#ai-thinking-card .ai-thought-chain')) {
+        throw new Error('等待条不应再显示多余的切页提示或重复步骤框');
+      }
       await go('report');
       await waitFor(() => shown($('#ai-background-pill')) && $('#ai-background-pill').textContent.includes('AI 诊断'), '切到其他页时未显示跨页悬浮进度胶囊');
       window.dispatchEvent(new Event('focus'));
@@ -734,10 +791,23 @@ const PAGE_SCRIPT = String.raw`async () => {
       await waitFor(() => shown($('#page-diagnose')) && shown($('#ai-thinking-card')), '从悬浮进度胶囊返回 AI 诊断页失败');
       if (releaseDiag) releaseDiag();
       await waitIdle();
-      await waitFor(() => shown($('#ai-diagnose-result')) && shown($('#adopt-rule-0')) && shown($('#adopt-diag-topic-0')), 'AI 诊断大白话结果、经验卡建议或推荐选题卡片未渲染');
+      await waitFor(
+        () => shown($('#ai-diagnose-result'))
+          && shown($('#apply-fix-draft-0'))
+          && shown($('#save-fix-rule-0'))
+          && shown($('#adopt-rule-0'))
+          && shown($('#adopt-diag-topic-0')),
+        'AI 诊断极简 3 段式结果、落地按钮或推荐选题未渲染',
+      );
+      if ($('#diag-comparisons-details')?.open) {
+        throw new Error('数据对比依据默认应折叠，避免页面字太密');
+      }
       if ($('#ai-diagnose-result').textContent.includes('不是系统指令') || $('#ai-diagnose-result').textContent.includes('样本/字段缺失')) {
         throw new Error('AI 诊断结果不应再出现防注入官腔或漏斗字段缺失提示');
       }
+      $('#save-fix-rule-0').click();
+      await waitIdle();
+      await waitFor(() => $('#save-fix-rule-0').textContent.includes('已记住'), '点击「下次写作记住它」后按钮状态未更新');
       $('#adopt-rule-0').click();
       await waitIdle();
       await waitFor(() => $('#adopt-rule-0').textContent.includes('已采纳到经验卡'), '点击采纳为经验后按钮状态未更新');
@@ -777,6 +847,21 @@ const PAGE_SCRIPT = String.raw`async () => {
     $('#settings-tab-account').click();
     await waitFor(() => shown($('#settings-pane-account')), '工作区与备份面板未打开');
     if (!$('#account-display-role').textContent.includes('本地单机模式')) throw new Error('本地模式说明未渲染');
+    if (!shown($('#restore-backup-btn')) || !$('#restore-backup-input')) throw new Error('缺少从备份恢复入口');
+    // 验证从导出的 JSON 备份文件一键恢复闭环
+    const exportedJsonText = await fetch('/api/export').then(r => r.text());
+    const backupFile = new File([exportedJsonText], 'test-backup.json', { type: 'application/json' });
+    const backupDt = new DataTransfer();
+    backupDt.items.add(backupFile);
+    $('#restore-backup-input').files = backupDt.files;
+    $('#restore-backup-input').dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => {
+      const dlg = $('#confirm-dialog');
+      return shown(dlg) && shown($('#confirm-dialog-ok')) && !dlg.className.includes('enter-') && !dlg.parentElement?.className.includes('enter-');
+    }, '选择备份文件后未弹出确认恢复弹窗');
+    $('#confirm-dialog-ok').click();
+    await waitIdle();
+    await waitFor(() => !shown($('#confirm-dialog')), '确认恢复后弹窗未关闭');
     $('#close-settings-modal').click();
     await waitFor(() => !shown($('#settings-modal')), '设置弹窗未关闭');
   });

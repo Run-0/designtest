@@ -75,6 +75,11 @@ const AI_TASK_PRESETS = {
     label: 'AI 创作处理',
     steps: ['按定位检索并读取关联资料切片', '围绕真实依据组织正文与引文标注', '校验格式并准备人工审校结果'],
   },
+  sources: {
+    page: 'sources',
+    label: '图片/PDF 识图',
+    steps: ['压缩页面图片并送入视觉模型', '忠实提取文字与数学公式', '回填正文框供核对入库'],
+  },
 };
 
 export function useWorkbench() {
@@ -99,6 +104,7 @@ export function useWorkbench() {
   const allowApprovedView = ref(false);
   const studioDismissed = ref(false);
   const lastDismissedId = ref(null);
+  const pendingRefineInstruction = ref('');
   const editorTitle = ref('');
   const editorBody = ref('');
   const editorBaseline = reactive({ title: '', body: '' });
@@ -366,11 +372,12 @@ export function useWorkbench() {
       || path === '/api/plan/ai-suggest'
       || path === '/api/plan/evaluate-idea'
       || path === '/api/report/ai-diagnose'
+      || path === '/api/sources/ocr-image'
     );
     const timeout = window.setTimeout(() => controller.abort(), isLongAiCall ? 150000 : 20000);
     const perform = () => {
       const headers = {
-        Accept: 'application/json',
+        Accept: options.accept || 'application/json',
         ...authHeaders(),
         ...(requestBody === undefined ? {} : { 'Content-Type': 'application/json' }),
       };
@@ -419,6 +426,80 @@ export function useWorkbench() {
       throw failure;
     }
     return data;
+  }
+
+  async function requestSse(path, { body = {}, onStatus = null, onDelta = null } = {}) {
+    const response = await rawFetch(path, {
+      method: 'POST',
+      body,
+      accept: 'text/event-stream',
+    });
+    const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
+    if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        throw new Error('服务返回格式异常，请刷新确认。');
+      }
+      if (!response.ok) {
+        const failure = new Error(typeof data?.error === 'string' ? data.error : '操作未完成，请稍后重试。');
+        if (typeof data?.code === 'string') failure.code = data.code;
+        if (data && typeof data === 'object') failure.data = data;
+        throw failure;
+      }
+      return data;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let finalResult = null;
+    let streamError = null;
+
+    const handleBlock = block => {
+      if (!block.trim()) return;
+      let eventName = 'message';
+      const dataLines = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (rawLine.startsWith('event:')) eventName = rawLine.slice(6).trim();
+        else if (rawLine.startsWith('data:')) dataLines.push(rawLine.slice(5).trim());
+      }
+      if (!dataLines.length) return;
+      let parsed;
+      try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
+      if (eventName === 'status') {
+        if (typeof onStatus === 'function' && typeof parsed?.message === 'string') onStatus(parsed.message);
+      } else if (eventName === 'delta') {
+        if (typeof onDelta === 'function') onDelta(parsed);
+      } else if (eventName === 'done') {
+        finalResult = parsed;
+      } else if (eventName === 'error') {
+        const err = new Error(typeof parsed?.error === 'string' ? parsed.error : 'AI 生成没有完成，原稿已保留。');
+        if (typeof parsed?.code === 'string') err.code = parsed.code;
+        if (parsed && typeof parsed === 'object') err.data = parsed;
+        streamError = err;
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() ?? '';
+        for (const block of blocks) handleBlock(block);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleBlock(buffer);
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (streamError) throw streamError;
+    if (finalResult === null) throw new Error('流式连接意外中断，已保留原稿。');
+    return finalResult;
   }
 
   function syncEditorFromCurrent(force = false) {
@@ -706,6 +787,27 @@ export function useWorkbench() {
     syncEditorFromCurrent(true);
   }
 
+  async function openStudioWithRefine(instruction, preferredId = null) {
+    const clean = String(instruction || '').trim().slice(0, 300);
+    if (!clean || busy.value) return false;
+    const editableWithBody = sortNewest(
+      (state.value?.items || []).filter(
+        item => !item.archived && item.status !== 'published' && String(item.body || '').trim().length > 0,
+      ),
+    );
+    const target = (preferredId && editableWithBody.find(item => item.id === preferredId))
+      || editableWithBody.find(item => item.id === selectedId.value)
+      || editableWithBody[0]
+      || null;
+    if (!target) {
+      showToast('当前没有待修改的草稿，请先去「待写选题」写一篇正文再来微调。', true);
+      return false;
+    }
+    pendingRefineInstruction.value = clean;
+    await openItem(target.id);
+    return true;
+  }
+
   async function saveEditorIfDirty() {
     const item = currentItem.value;
     if (!item || !editorDirty.value) return;
@@ -867,6 +969,23 @@ export function useWorkbench() {
     showToast('已导出个人完整备份 (.json)');
   }
 
+  async function restoreWorkspaceBackup(backupData) {
+    const nextState = await request('/api/import-backup', {
+      method: 'POST',
+      body: backupData,
+    });
+    state.value = validateState(nextState);
+    studioDismissed.value = false;
+    allowPublishedView.value = false;
+    allowApprovedView.value = false;
+    selectedId.value = null;
+    syncEditorFromCurrent(true);
+    invalidateReport();
+    if (page.value === 'report' || page.value === 'diagnose') void loadReport();
+    showToast('已从备份恢复工作区数据（原数据已自动备份）');
+    return state.value;
+  }
+
   function invalidateReport() {
     report.value = null;
     reportSequence += 1;
@@ -895,6 +1014,7 @@ export function useWorkbench() {
     allowApprovedView,
     studioDismissed,
     lastDismissedId,
+    pendingRefineInstruction,
     clearStudioView,
     editorTitle,
     editorBody,
@@ -923,6 +1043,7 @@ export function useWorkbench() {
     loadUsageLogs,
     showToast,
     request,
+    requestSse,
     writeState,
     applyServerState,
     runAction,
@@ -936,6 +1057,7 @@ export function useWorkbench() {
     invalidateReport,
     navigate,
     openItem,
+    openStudioWithRefine,
     openSettings,
     closeSettings,
     confirmLeaveEditor,
@@ -950,5 +1072,6 @@ export function useWorkbench() {
     changePasswordAccount,
     logoutAccount,
     downloadWorkspaceBackup,
+    restoreWorkspaceBackup,
   };
 }

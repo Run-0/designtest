@@ -1047,4 +1047,101 @@ test('HTTP：GET /api/connection/logs 运行记录、POST /api/items/:id/ai-refi
   assert.equal(restoredItem.body, origBody);
   assert.equal(restoredItem.versions.length, 2);
   assert.equal(restoredItem.versions[0].source, 'restore');
+
+  // 6) SSE 流式接口（Accept: text/event-stream）逐块推送 delta 与 done
+  const sseRes = await fetch(`${base}/api/items/${itemId}/ai-refine`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      Origin: base,
+    },
+    body: JSON.stringify({ instruction: '开头更有悬念', expectedRevision: restoredItem.revision }),
+  });
+  assert.equal(sseRes.status, 200);
+  assert.match(sseRes.headers.get('content-type') || '', /text\/event-stream/);
+  const sseText = await sseRes.text();
+  assert.match(sseText, /event: status/);
+  assert.match(sseText, /event: delta/);
+  assert.match(sseText, /event: done/);
+  assert.match(sseText, /悬念改写｜三步搞定每周复习节奏/);
+
+  // 7) POST /api/import-backup：导出 → 改动 → 一键恢复并自动生成备份文件；坏备份拒绝
+  const exported = await fetch(`${base}/api/export`).then(r => r.json());
+  await write(server, 'POST', '/api/profile', { name: '恢复前临时改名' });
+  const badRestore = await write(server, 'POST', '/api/import-backup', { schemaVersion: 1, bad: true });
+  assert.equal(badRestore.status, 400);
+
+  const imported = await write(server, 'POST', '/api/import-backup', exported);
+  assert.equal(imported.status, 200);
+  assert.equal(imported.json.profile.name, exported.profile.name);
+  assert.equal(imported.json.events[0].type, 'restore-backup');
+  const { readdirSync } = await import('node:fs');
+  assert.ok(readdirSync(dir).some(f => f.includes('.bak_before_import_backup.')), '恢复前应自动生成原数据安全备份');
+});
+
+test('HTTP：POST /api/sources/ocr-image 识图提取（只读不改 state、审计记账）与 PDF 页码范围解析', async t => {
+  const { parsePageRanges } = await import('../frontend/src/utils/pdfImport.js');
+  assert.deepEqual(parsePageRanges('1-3, 5', 10, 5), [1, 2, 3, 5]);
+  assert.deepEqual(parsePageRanges('1～2，4，2', 8, 5), [1, 2, 4]);
+  assert.throws(() => parsePageRanges('1-6', 10, 5), /最多处理 5 页/);
+  assert.throws(() => parsePageRanges('1-12', 10, 50), /超出该 PDF 总页数/);
+
+  const dir = await mkdtemp(join(tmpdir(), 'solo-ocr-http-'));
+  const dataFile = join(dir, 'workspace.json');
+  const aiDir = join(dir, 'ai');
+  const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  const mockAi = createAiClient({
+    directory: aiDir,
+    protect: v => `DPAPI:${v}`,
+    unprotect: v => v.replace(/^DPAPI:/, ''),
+    fetchImpl: async url => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/chat/completions')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '例题 1：求 $\\int_0^\\pi x \\sin x dx$。' } }],
+            usage: { prompt_tokens: 300, completion_tokens: 35, total_tokens: 335 },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  await mockAi.saveProvider({
+    id: 'Qwen',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKey: 'sk-qwen-ocr-http-0000001',
+    activate: true,
+    syncModels: false,
+    models: ['qwen-vl-max'],
+  });
+  const server = createApp({ dataFile, aiClient: mockAi });
+  t.after(async () => {
+    await closeServer(server);
+    await rm(dir, { recursive: true, force: true });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const beforeState = await fetch(`${base}/api/state`).then(r => r.json());
+  const badOcr = await write(server, 'POST', '/api/sources/ocr-image', { imageDataUrl: 'https://example.com/a.png' });
+  assert.equal(badOcr.status, 400);
+
+  const okOcr = await write(server, 'POST', '/api/sources/ocr-image', {
+    imageDataUrl: TINY_PNG,
+    fileName: 'integral.pdf',
+    pageNumber: 1,
+  });
+  assert.equal(okOcr.status, 200);
+  assert.match(okOcr.json.text, /例题 1/);
+
+  // 只读提取，不改动工作区 state；且运行记录留档
+  const afterState = await fetch(`${base}/api/state`).then(r => r.json());
+  assert.equal(afterState.sources.length, beforeState.sources.length);
+  const logs = await fetch(`${base}/api/connection/logs?limit=5`).then(r => r.json());
+  assert.equal(logs.logs[0].taskLabel, '图片/PDF 识图');
 });

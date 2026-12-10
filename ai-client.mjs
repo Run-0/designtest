@@ -526,6 +526,37 @@ function buildSeedProviderMap({ excludeLocalOnly = false } = {}) {
   return map;
 }
 
+function sanitizeRemoteErrorText(raw) {
+  return String(raw || '')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer ***')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-***')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+}
+
+async function extractRemoteErrorDetail(response) {
+  let parsed = null;
+  let fallbackText = '';
+  try {
+    if (typeof response?.text === 'function') {
+      const raw = (await response.text()).slice(0, 2000);
+      try { parsed = JSON.parse(raw); } catch { fallbackText = raw; }
+    } else if (typeof response?.json === 'function') {
+      parsed = await response.json();
+    }
+  } catch {
+    return '';
+  }
+  const errObj = parsed?.error && typeof parsed.error === 'object' ? parsed.error : parsed;
+  const code = errObj?.code ?? parsed?.code ?? '';
+  const msg = errObj?.message ?? errObj?.msg ?? parsed?.message ?? parsed?.msg ?? fallbackText;
+  const cleanCode = sanitizeRemoteErrorText(code);
+  const cleanMsg = sanitizeRemoteErrorText(msg);
+  if (cleanCode && cleanMsg) return `[${cleanCode}] ${cleanMsg}`;
+  return cleanMsg || (cleanCode ? `[${cleanCode}]` : '');
+}
+
 export function createAiClient({
   directory = null,
   usageStore = null,
@@ -1287,14 +1318,18 @@ export function createAiClient({
     if (!summary.unlimited && typeof summary.dailyLimitCny === 'number' && summary.todaySpentCny >= summary.dailyLimitCny) {
       throw new InputError(`已达到每日防刷上限（¥${summary.dailyLimitCny.toFixed(2)}），明日北京时间 00:00 自动重置，也可在设置开启「不限制」。`);
     }
-    if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(name => !['tools', 'tool_choice', 'response_format', 'taskLabel'].includes(name))) {
+    if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(name => !['tools', 'tool_choice', 'response_format', 'taskLabel', 'onDelta'].includes(name))) {
       throw new InputError('模型请求超出已授权参数范围。');
     }
-    const { taskLabel: rawTaskLabel = '', ...apiOptions } = options;
+    const { taskLabel: rawTaskLabel = '', onDelta, ...apiOptions } = options;
     if (typeof rawTaskLabel !== 'string' || rawTaskLabel.length > 40) {
       throw new InputError('任务标签参数无效。');
     }
+    if (onDelta !== undefined && typeof onDelta !== 'function') {
+      throw new InputError('流式回调参数无效。');
+    }
     const taskLabel = rawTaskLabel.trim() || null;
+    const streamMode = typeof onDelta === 'function';
 
     const effectiveModel = bundle.activeModel || entry.models[0] || MODEL;
     const isDeepSeek = entry.id === 'DeepSeek';
@@ -1303,7 +1338,8 @@ export function createAiClient({
     const payload = {
       model: effectiveModel,
       messages,
-      stream: false,
+      stream: streamMode,
+      ...(streamMode ? { stream_options: { include_usage: true } } : {}),
       max_tokens: MAX_OUTPUT_TOKENS,
       ...apiOptions,
     };
@@ -1312,7 +1348,7 @@ export function createAiClient({
       payload.thinking = { type: 'disabled' };
     }
 
-    if (payload.model !== effectiveModel || payload.stream !== false || payload.max_tokens !== MAX_OUTPUT_TOKENS || ((isDeepSeek || isMiMo) && !isReasoner && payload.thinking?.type !== 'disabled')) {
+    if (payload.model !== effectiveModel || payload.stream !== streamMode || payload.max_tokens !== MAX_OUTPUT_TOKENS || ((isDeepSeek || isMiMo) && !isReasoner && payload.thinking?.type !== 'disabled')) {
       throw new InputError('模型请求超出已授权参数范围。');
     }
     if (payload.tools && (!Array.isArray(payload.tools) || payload.tools.length !== 1 || payload.tools[0]?.type !== 'function' || payload.tools[0]?.function?.name !== 'read_materials')) {
@@ -1376,10 +1412,88 @@ export function createAiClient({
         signal: AbortSignal.timeout(isReasoner ? 120000 : 65000),
         redirect: 'error',
       });
-      if (!response.ok) throw new InputError(`模型生成未成功（HTTP ${response.status}）。没有自动重试，也没有覆盖或替换原稿。`);
+      if (!response.ok) {
+        const detail = await extractRemoteErrorDetail(response);
+        const suffix = detail ? ` · ${detail}` : '';
+        throw new InputError(`模型生成未成功（HTTP ${response.status}${suffix}）。没有自动重试，也没有覆盖或替换原稿。`);
+      }
 
-      const result = await response.json();
-      const choice = result?.choices?.[0];
+      let choice;
+      let usage;
+      const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
+      if (streamMode && response.body && contentType.includes('text/event-stream')) {
+        let fullContent = '';
+        let finishReason = null;
+        let streamUsage = null;
+        let buffer = '';
+        const decoder = new TextDecoder('utf-8');
+        const consumeLine = rawLine => {
+          const line = rawLine.trim();
+          if (!line || line.startsWith(':') || !line.startsWith('data:')) return;
+          const dataStr = line.slice(5).trim();
+          if (!dataStr || dataStr === '[DONE]') return;
+          let parsed;
+          try { parsed = JSON.parse(dataStr); } catch { return; }
+          if (parsed?.usage && typeof parsed.usage === 'object') {
+            streamUsage = parsed.usage;
+          }
+          const deltaChoice = parsed?.choices?.[0];
+          if (!deltaChoice) return;
+          if (typeof deltaChoice.finish_reason === 'string' && deltaChoice.finish_reason) {
+            finishReason = deltaChoice.finish_reason;
+          }
+          const piece = deltaChoice.delta?.content;
+          if (typeof piece === 'string' && piece.length > 0) {
+            fullContent += piece;
+            try { onDelta(piece, fullContent); } catch { /* 流式展示回调异常不影响主请求 */ }
+          }
+        };
+        const reader = typeof response.body.getReader === 'function' ? response.body.getReader() : null;
+        if (reader) {
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split(/\r?\n/);
+              buffer = lines.pop() ?? '';
+              for (const line of lines) consumeLine(line);
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        } else {
+          for await (const chunk of response.body) {
+            buffer += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() ?? '';
+            for (const line of lines) consumeLine(line);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) consumeLine(buffer);
+
+        choice = {
+          finish_reason: finishReason || (fullContent.trim() ? 'stop' : null),
+          message: { role: 'assistant', content: fullContent },
+        };
+        if (streamUsage && Number.isSafeInteger(streamUsage.prompt_tokens) && Number.isSafeInteger(streamUsage.completion_tokens)) {
+          usage = streamUsage;
+        } else if (fullContent.trim()) {
+          // 部分兼容中转在流式模式下不返回 usage，按保守字节换算留档避免阻断流式结果
+          const promptEst = Math.max(1, Math.ceil(Buffer.byteLength(serialized, 'utf8') / 3));
+          const completionEst = Math.max(1, Math.ceil(Buffer.byteLength(fullContent, 'utf8') / 2));
+          usage = { prompt_tokens: promptEst, completion_tokens: completionEst, total_tokens: promptEst + completionEst };
+        }
+      } else {
+        const result = await response.json();
+        choice = result?.choices?.[0];
+        usage = result?.usage;
+        if (streamMode && typeof choice?.message?.content === 'string' && choice.message.content) {
+          try { onDelta(choice.message.content, choice.message.content); } catch { /* ignore */ }
+        }
+      }
+
       const responseShape = {
         finishReason: choice?.finish_reason ?? null,
         messageFields: Object.keys(choice?.message ?? {}).filter(field => field !== 'reasoning_content'),
@@ -1391,7 +1505,6 @@ export function createAiClient({
       if (!choice?.message || !['stop', 'tool_calls'].includes(choice.finish_reason)) {
         throw new InputError('模型返回内容不完整或被截断，未保存为草稿。');
       }
-      const usage = result.usage;
       if (!usage || !Number.isSafeInteger(usage.prompt_tokens) || !Number.isSafeInteger(usage.completion_tokens) || usage.prompt_tokens < 0 || usage.completion_tokens < 0) {
         throw new InputError('模型没有返回可核对的用量信息，未保存生成结果。');
       }
@@ -1486,6 +1599,225 @@ export function createAiClient({
     };
   }
 
+  async function chatVision(messages, options = {}, userId = 1) {
+    const MAX_VISION_IMAGE_BYTES = 1500 * 1024;
+    const MAX_VISION_PAYLOAD_BYTES = 2_200_000;
+    const bundle = loadUserBundle(userId);
+    const entry = bundle.providerMap.get(bundle.activeProviderId) || bundle.providerMap.get('DeepSeek');
+    if (!isEntryReady(entry)) throw new InputError('请先连接并验证支持看图的模型密钥。');
+    const cleanBaseUrl = normalizeProviderBaseUrl(entry.baseUrl, { allowLocalHttp });
+    const requestTime = clock();
+    const dayKey = beijingDayKey(requestTime);
+    if (!dayKey) throw new InputError('本机系统时间不可读，已暂停模型调用。');
+
+    let summary;
+    try {
+      summary = usageAdapter.getAiUsageSummary(dayKey, userId);
+    } catch {
+      throw new InputError('无法读取可靠的用量记录或防刷配置，模型调用已暂停。');
+    }
+    if (isDbMultiTenant ? activeUsers.has(userId) : busy) {
+      throw new InputError('另一个模型请求正在执行，请稍后再试。', 409);
+    }
+    if (!summary.unlimited && typeof summary.dailyLimitCny === 'number' && summary.todaySpentCny >= summary.dailyLimitCny) {
+      throw new InputError(`已达到每日防刷上限（¥${summary.dailyLimitCny.toFixed(2)}），明日北京时间 00:00 自动重置，也可在设置开启「不限制」。`);
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(name => name !== 'taskLabel')) {
+      throw new InputError('识图请求超出已授权参数范围。');
+    }
+    const rawTaskLabel = options.taskLabel ?? '图片/PDF 识图';
+    if (typeof rawTaskLabel !== 'string' || rawTaskLabel.length > 40) {
+      throw new InputError('任务标签参数无效。');
+    }
+    const taskLabel = rawTaskLabel.trim() || '图片/PDF 识图';
+
+    const effectiveModel = bundle.activeModel || entry.models[0] || MODEL;
+    const isDeepSeek = entry.id === 'DeepSeek';
+    if (isDeepSeek && /^deepseek-(chat|flash|reasoner)$/i.test(effectiveModel)) {
+      throw new InputError('当前模型（DeepSeek 纯文本模型）不支持看图，请在识图区切换支持视觉的模型（如智谱 GLM-4V、通义千问 VL、硅基流动视觉模型或 Gemini）。');
+    }
+
+    if (!Array.isArray(messages) || messages.length !== 2 || messages[0]?.role !== 'system' || typeof messages[0]?.content !== 'string'
+      || messages[1]?.role !== 'user' || !Array.isArray(messages[1]?.content)) {
+      throw new InputError('识图消息结构无效。');
+    }
+    const userParts = messages[1].content;
+    const imgParts = userParts.filter(p => p?.type === 'image_url');
+    const txtParts = userParts.filter(p => p?.type === 'text');
+    if (imgParts.length !== 1 || txtParts.length !== 1 || userParts.length !== 2) {
+      throw new InputError('单次识图只允许发送 1 张图片与 1 段简短指令。');
+    }
+    if (Buffer.byteLength(messages[0].content, 'utf8') + Buffer.byteLength(String(txtParts[0].text || ''), 'utf8') > 3000) {
+      throw new InputError('识图指令文本超过上限。');
+    }
+    const dataUrl = String(imgParts[0]?.image_url?.url || '');
+    const dataMatch = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/);
+    if (!dataMatch) {
+      throw new InputError('识图仅支持 PNG、JPEG 或 WebP 格式的本地图片数据。');
+    }
+    const decodedBytes = Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64').length;
+    if (!decodedBytes || decodedBytes > MAX_VISION_IMAGE_BYTES) {
+      throw new InputError('单张识图图片不能超过 1.5 MB，请缩小分辨率或拆分页面后重试。', 413);
+    }
+
+    const isMiMo = entry.id === 'MiMo' || /(^|[^a-z])mimo([^a-z]|$)/i.test(effectiveModel);
+    const isReasoner = /reasoner|r1|qwq|^o[134]/i.test(effectiveModel);
+    const payload = {
+      model: effectiveModel,
+      messages,
+      stream: false,
+      max_tokens: MAX_OUTPUT_TOKENS,
+    };
+    if ((isDeepSeek || isMiMo) && !isReasoner) {
+      payload.thinking = { type: 'disabled' };
+    }
+    const serialized = JSON.stringify(payload);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_VISION_PAYLOAD_BYTES) {
+      throw new InputError('识图请求总大小超出 1.5 MB 图片安全上限，已阻止发送。', 413);
+    }
+
+    if (isDbMultiTenant) activeUsers.add(userId);
+    else busy = true;
+    activeTaskStartedAt.set(userId, new Date(clock()).toISOString());
+
+    const requestId = randomUUID();
+    let recordedStart = false;
+    let lockHandle;
+    try {
+      if (!isDbMultiTenant && lockFile) {
+        try {
+          lockHandle = openSync(lockFile, 'wx', 0o600);
+          try {
+            writeSync(lockHandle, JSON.stringify({
+              pid: process.pid,
+              startedAt: activeTaskStartedAt.get(userId),
+            }));
+          } catch { /* ignore */ }
+        } catch (error) {
+          if (error.code === 'EEXIST') throw new InputError('另一个本机实例正在调用模型，或上次退出遗留了保护锁。未继续花费，请稍后或核对解除残留锁。', 409);
+          throw error;
+        }
+      }
+
+      const freshSummary = usageAdapter.getAiUsageSummary(dayKey, userId);
+      if (!freshSummary.unlimited && typeof freshSummary.dailyLimitCny === 'number' && freshSummary.todaySpentCny >= freshSummary.dailyLimitCny) {
+        throw new InputError(`已达每日防刷上限 ¥${freshSummary.dailyLimitCny.toFixed(2)}，不能继续调用。`);
+      }
+      const apiKey = decryptKeyForUser(userId, entry);
+      if (isDeepSeek) {
+        verifyAccountBalance(await readOnly('/user/balance', apiKey, cleanBaseUrl));
+      }
+
+      usageAdapter.recordAiUsageStart({
+        userId,
+        id: requestId,
+        dayKey,
+        provider: entry.id,
+        model: effectiveModel,
+        taskLabel,
+        createdAt: new Date(clock()).toISOString(),
+      });
+      recordedStart = true;
+
+      const endpoint = `${cleanBaseUrl}/chat/completions`;
+      const headers = { 'Content-Type': 'application/json' };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      const response = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers,
+        body: serialized,
+        signal: AbortSignal.timeout(90000),
+        redirect: 'error',
+      });
+      if (!response.ok) {
+        const detail = await extractRemoteErrorDetail(response);
+        const suffix = detail ? ` · ${detail}` : '';
+        if (response.status === 400 || response.status === 422) {
+          throw new InputError(`当前模型（${entry.name} · ${effectiveModel}）可能不支持图片识别或参数不匹配（HTTP ${response.status}${suffix}），请核对视觉模型后重试。`);
+        }
+        throw new InputError(`识图请求未成功（HTTP ${response.status}${suffix}）。没有自动重试。`);
+      }
+
+      const result = await response.json();
+      const choice = result?.choices?.[0];
+      const textContent = typeof choice?.message?.content === 'string'
+        ? choice.message.content
+        : (Array.isArray(choice?.message?.content)
+          ? choice.message.content.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('\n')
+          : '');
+      const responseShape = {
+        finishReason: choice?.finish_reason ?? null,
+        messageFields: Object.keys(choice?.message ?? {}).filter(field => field !== 'reasoning_content'),
+        toolCalls: null,
+        contentPreview: textContent ? textContent.slice(0, 300) : null,
+      };
+      if (!choice?.message || !['stop', 'length'].includes(choice.finish_reason) || !textContent.trim()) {
+        throw new InputError('视觉模型未返回可读取的识别内容。');
+      }
+      const rawUsage = result.usage;
+      const promptTokens = Number.isSafeInteger(rawUsage?.prompt_tokens) && rawUsage.prompt_tokens >= 0
+        ? rawUsage.prompt_tokens
+        : Math.max(256, Math.ceil(decodedBytes / 512));
+      const completionTokens = Number.isSafeInteger(rawUsage?.completion_tokens) && rawUsage.completion_tokens >= 0
+        ? rawUsage.completion_tokens
+        : Math.max(1, Math.ceil(Buffer.byteLength(textContent, 'utf8') / 2));
+      const totalTokens = Number.isSafeInteger(rawUsage?.total_tokens) && rawUsage.total_tokens >= 0
+        ? rawUsage.total_tokens
+        : (promptTokens + completionTokens);
+      const estimatedCny = estimateUsageCny(entry.id, effectiveModel, { prompt_tokens: promptTokens, completion_tokens: completionTokens });
+
+      usageAdapter.recordAiUsageFinish({
+        userId,
+        id: requestId,
+        status: 'success',
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        estimatedCny,
+        errorMessage: null,
+        responseShape,
+        completedAt: new Date(clock()).toISOString(),
+      });
+
+      return {
+        message: { role: 'assistant', content: textContent },
+        truncated: choice.finish_reason === 'length',
+        usage: { promptTokens, completionTokens, totalTokens, estimatedCny },
+        model: effectiveModel,
+        provider: entry.id,
+        providerName: entry.name,
+        requestId,
+      };
+    } catch (error) {
+      if (recordedStart) {
+        try {
+          usageAdapter.recordAiUsageFinish({
+            userId,
+            id: requestId,
+            status: 'failed',
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            estimatedCny: 0,
+            errorMessage: error instanceof Error ? error.message.slice(0, 300) : '识图失败',
+            responseShape: null,
+            completedAt: new Date(clock()).toISOString(),
+          });
+        } catch { /* ignore */ }
+      }
+      if (error instanceof InputError) throw error;
+      throw new InputError('识图请求超时或连接失败，没有自动重试。');
+    } finally {
+      activeTaskStartedAt.delete(userId);
+      if (isDbMultiTenant) activeUsers.delete(userId);
+      else busy = false;
+      if (lockHandle !== undefined) {
+        closeSync(lockHandle);
+        unlinkSync(lockFile);
+      }
+    }
+  }
+
   function listUsageLogs({ limit = 50, status: filterStatus = 'all' } = {}, userId = 1) {
     const nowMs = clock();
     const summary = safeUsageSummary(nowMs, userId);
@@ -1505,6 +1837,7 @@ export function createAiClient({
       clearProviderOrDelete: input => clearProviderOrDelete(input, userId),
       setActiveModel: input => setActiveModel(input, userId),
       chat: (messages, options) => chat(messages, options, userId),
+      chatVision: (messages, options) => chatVision(messages, options, userId),
       probeBalance: () => probeBalance(userId),
       clearStaleLock: () => clearStaleLock(userId),
       listUsageLogs: opts => listUsageLogs(opts, userId),
@@ -1522,6 +1855,7 @@ export function createAiClient({
     clearProviderOrDelete,
     setActiveModel,
     chat,
+    chatVision,
     probeBalance,
     clearStaleLock,
     listUsageLogs,

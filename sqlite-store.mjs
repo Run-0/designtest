@@ -1298,6 +1298,17 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
     },
   };
 
+  function createBackupSnapshot(suffix = 'restore') {
+    if (!dbFile || !existsSync(dbFile)) return null;
+    const conn = ensureOpen();
+    try {
+      conn.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch { /* 非 WAL 或已空闲时继续复制 */ }
+    const backupPath = `${dbFile}.bak_before_${suffix}.${Date.now()}`;
+    copyFileSync(dbFile, backupPath);
+    return backupPath;
+  }
+
   function close() {
     if (!db) return;
     try { db.close(); } finally { db = null; }
@@ -1309,6 +1320,7 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
     limits,
     load,
     save,
+    createBackupSnapshot,
     close,
     usageStore: {
       getAiGuardSettings,
