@@ -127,14 +127,14 @@ const PAGE_SCRIPT = String.raw`async () => {
     if ($('#ai-key-input')?.hasAttribute('required')) throw new Error('API Key 输入框不应阻断无关键表单操作');
     $('#daily-unlimited-switch').click();
     await waitIdle();
-    await waitFor(() => $('#connection-budget').textContent.includes('已关闭每日上限'), '拨动不限制开关未能立即保存生效');
+    await waitFor(() => $('#connection-budget').textContent.includes('不限制'), '拨动不限制开关未能立即保存生效');
     const unlimitedInput = $('#daily-limit-input input');
     if (!unlimitedInput || unlimitedInput.value !== '' || unlimitedInput.placeholder !== '不限制') {
       throw new Error('开启不限制后每日上限输入框应置空并提示不限制，不能继续误显 5');
     }
     $('#daily-unlimited-switch').click();
     await waitIdle();
-    await waitFor(() => $('#connection-budget').textContent.includes('日上限') && shown($('#save-guard-btn')), '关闭不限制后未能自动恢复日上限');
+    await waitFor(() => $('#connection-budget').textContent.includes('¥') && shown($('#save-guard-btn')), '关闭不限制后未能自动恢复日上限');
     set('#daily-limit-input input', '28');
     $('#daily-limit-input input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await waitIdle();
@@ -276,44 +276,78 @@ const PAGE_SCRIPT = String.raw`async () => {
     $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: dt }));
     await waitFor(() => $('#source-text-title').value === '拖拽导入文档标题' && $('#source-text-content').value.includes('Markdown 正文内容'), '拖拽文档导入未回填标题或正文');
 
-    // 验证真实 PDF 浏览器本地解析（pdfjs-dist + 本地 worker）与免费抽字回填
-    const pdfStream = 'BT /F1 12 Tf 72 720 Td (Hello PDF Workbench Test Content 2026) Tj ET';
-    const pdfObjs = [
-      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
-      '4 0 obj\n<< /Length ' + pdfStream.length + ' >>\nstream\n' + pdfStream + '\nendstream\nendobj\n',
-      '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-    ];
-    let pdfRaw = '%PDF-1.4\n';
-    const pdfOffsets = [0];
-    for (const obj of pdfObjs) { pdfOffsets.push(pdfRaw.length); pdfRaw += obj; }
-    const xrefPos = pdfRaw.length;
-    pdfRaw += 'xref\n0 ' + (pdfObjs.length + 1) + '\n0000000000 65535 f \n';
-    for (let i = 1; i <= pdfObjs.length; i += 1) { pdfRaw += String(pdfOffsets[i]).padStart(10, '0') + ' 00000 n \n'; }
-    pdfRaw += 'trailer\n<< /Size ' + (pdfObjs.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xrefPos + '\n%%EOF\n';
-    const pdfFile = new File([pdfRaw], 'sample-math.pdf', { type: 'application/pdf' });
-    const pdfDt = new DataTransfer();
-    pdfDt.items.add(pdfFile);
-    $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: pdfDt }));
-    await waitFor(() => shown($('#pdf-import-panel')) && $('#pdf-import-panel').textContent.includes('共 1 页'), '拖入 PDF 后未展示本地页数与解析面板');
+    // 验证真实 PDF 浏览器本地解析（pdfjs-dist + 本地 worker）：普通电子文字直接提取、扫描件拦截、公式页提醒+勾选放行
+    const makeSinglePagePdf = stream => {
+      const pdfObjs = [
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+        '4 0 obj\n<< /Length ' + stream.length + ' >>\nstream\n' + stream + '\nendstream\nendobj\n',
+        '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+      ];
+      let pdfRaw = '%PDF-1.4\n';
+      const pdfOffsets = [0];
+      for (const obj of pdfObjs) { pdfOffsets.push(pdfRaw.length); pdfRaw += obj; }
+      const xrefPos = pdfRaw.length;
+      pdfRaw += 'xref\n0 ' + (pdfObjs.length + 1) + '\n0000000000 65535 f \n';
+      for (let i = 1; i <= pdfObjs.length; i += 1) { pdfRaw += String(pdfOffsets[i]).padStart(10, '0') + ' 00000 n \n'; }
+      pdfRaw += 'trailer\n<< /Size ' + (pdfObjs.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xrefPos + '\n%%EOF\n';
+      return pdfRaw;
+    };
+
+    // 1) 普通电子文字 PDF 直接本地免费提取
+    const cleanPdf = new File([makeSinglePagePdf('BT /F1 12 Tf 72 720 Td (Hello PDF Workbench Test Content 2026) Tj ET')], 'clean-notes.pdf', { type: 'application/pdf' });
+    const cleanDt = new DataTransfer();
+    cleanDt.items.add(cleanPdf);
+    $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: cleanDt }));
+    await waitFor(() => shown($('#pdf-import-panel')) && $('#pdf-import-panel').textContent.includes('共 1 页') && !$('#pdf-mode-ocr'), '拖入普通 PDF 后未展示本地解析面板或残留了 AI 识图按钮');
     $('#run-pdf-import-btn').click();
     await waitFor(() => !shown($('#pdf-import-panel')) && $('#source-text-content').value.includes('Hello PDF Workbench Test Content 2026'), 'PDF 本地免费抽字未回填正文');
 
-    // 验证拖入单张图片弹出 AI 识图确认条并可安全取消
+    // 2) 扫描件 / 空白页 PDF 应明确提示暂不支持，不展示提取按钮
+    const scannedPdf = new File([makeSinglePagePdf('')], 'scanned-book.pdf', { type: 'application/pdf' });
+    const scanDt = new DataTransfer();
+    scanDt.items.add(scannedPdf);
+    $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: scanDt }));
+    await waitFor(() => shown($('#pdf-health-alert')) && $('#pdf-health-alert').textContent.includes('扫描件') && !$('#run-pdf-import-btn'), '扫描件 PDF 未触发不可识别提示或仍允许提取');
+    $('#cancel-pdf-import-btn').click();
+    await waitFor(() => !shown($('#pdf-import-panel')), '取消扫描件 PDF 面板失败');
+
+    // 3) 含数学公式 PDF 应弹出黄色预警、默认禁用提取，勾选风险确认后可提取
+    const formulaPdf = new File([makeSinglePagePdf('BT /F1 12 Tf 72 720 Td (Calculus Example: f(x) = sin(x) + cos(x) + ln(x) + dy/dx) Tj ET')], 'calculus-notes.pdf', { type: 'application/pdf' });
+    const formulaDt = new DataTransfer();
+    formulaDt.items.add(formulaPdf);
+    $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: formulaDt }));
+    await waitFor(() => shown($('#pdf-health-alert')) && $('#pdf-health-alert').textContent.includes('数学公式') && $('#run-pdf-import-btn')?.disabled === true, '公式 PDF 未触发预警提醒或未默认拦截');
+    $('#pdf-allow-risky-extract').click();
+    await waitFor(() => $('#run-pdf-import-btn')?.disabled === false, '勾选忽略公式风险后提取按钮未解锁');
+    $('#run-pdf-import-btn').click();
+    await waitFor(() => !shown($('#pdf-import-panel')) && $('#source-text-content').value.includes('Calculus Example'), '勾选放行后未能提取可识别文字');
+
+    // 4) 拖入图片应给出不支持图片识图提示，不再弹出 #image-ocr-panel
     const pngBytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
     const imgFile = new File([pngBytes], 'problem.png', { type: 'image/png' });
     const imgDt = new DataTransfer();
     imgDt.items.add(imgFile);
     $('#source-upload-box').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: imgDt }));
-    await waitFor(() => shown($('#image-ocr-panel')) && shown($('#run-image-ocr-btn')) && shown($('#sources-image-model-selector')), '拖入图片后未展示识图确认条与模型选择器');
-    $('#cancel-image-ocr-btn').click();
-    await waitFor(() => !shown($('#image-ocr-panel')), '取消图片识图面板失败');
+    await waitFor(() => !$('#image-ocr-panel') && $('#source-error')?.textContent.includes('暂不支持图片识图'), '拖入图片后未正确拦截并提示暂不支持图片识图');
+    if ($('#source-text-url')) throw new Error('新建文字资料不应再显示来源网址输入框');
+    if ($('#source-text-type')) throw new Error('新建文字资料不应再显示历史笔记/对标分类下拉框');
     set('#source-form [name="title"]', '浏览器回归测试资料');
     set('#source-form [name="content"]', '这是浏览器回归脚本写入的合成资料，仅用于验证流程：先把待办分成必须完成、可以推进、暂缓处理三类，再为每项写下一步动作。');
     $('#source-form').requestSubmit();
     await waitIdle();
     await waitFor(() => shown($('#source-tab-all')) && document.querySelectorAll('.source-card').length === 2, '资料未出现');
+    if ($('[data-source-filter="manual_post"]')) throw new Error('知识库筛选胶囊不应再展示历史笔记');
+    // 验证知识库新增的修改资料功能（改标题与正文后保存生效）
+    const editBtn = document.querySelector('[data-edit-source]');
+    if (!editBtn) throw new Error('新建用户资料卡片缺少修改按钮');
+    editBtn.click();
+    await waitFor(() => shown($('#edit-source-modal')) && $('#edit-source-title')?.value === '浏览器回归测试资料', '修改资料弹窗未打开或未回填原值');
+    set('#edit-source-title', '浏览器回归测试资料（已修订）');
+    $('#save-edit-source-btn').click();
+    await waitIdle();
+    await waitFor(() => !shown($('#edit-source-modal')) && $('#source-list').textContent.includes('浏览器回归测试资料（已修订）'), '修改资料后卡片标题未更新');
   });
 
   await step('导入短视频口播字幕并验证知识库精简页签', async () => {
@@ -563,11 +597,22 @@ const PAGE_SCRIPT = String.raw`async () => {
       $('#toggle-ai-refine-btn').click();
       await waitFor(() => shown($('#ai-refine-panel')) && shown($('#ai-refine-instruction')), 'AI 局部微调面板未展开');
       if ($('#refine-preset-0')) throw new Error('AI 局部微调快捷词应已移除');
-      set('#ai-refine-instruction input', '把开头改成悬念提问');
-      await waitFor(() => !$('#run-ai-refine-btn').disabled, '输入指令后按指令微调按钮未启用');
+      // 验证在正文里划选文字后自动出现局部选中胶囊，点 × 可切换回全文
+      const bodyEl = $('#editor-body');
+      bodyEl.focus();
+      bodyEl.setSelectionRange(0, Math.min(18, bodyEl.value.length));
+      bodyEl.dispatchEvent(new Event('select', { bubbles: true }));
+      await waitFor(() => shown($('#refine-selection-chip')), '划选正文后未出现局部选中提示胶囊');
+      $('#refine-selection-chip .refine-chip-clear').click();
+      await waitFor(() => !$('#refine-selection-chip'), '取消选中胶囊后未恢复全文微调模式');
+      set('#ai-refine-instruction', '把开头改成悬念提问');
+      await waitFor(() => !$('#run-ai-refine-btn').disabled, '输入指令后微调按钮未启用');
       $('#run-ai-refine-btn').click();
       await waitIdle();
       await waitFor(() => shown($('#ai-refine-summary')) && $('#editor-body').value.includes('为什么每周计划总是虎头蛇尾'), 'AI 局部微调流式完成后未更新正文或未显示改写摘要');
+      if ($('#ai-refine-summary').textContent.includes('历史版本')) {
+        throw new Error('微调结果条不应再堆砌括号说教小字');
+      }
     } finally {
       window.fetch = origRefineFetch;
     }
@@ -831,6 +876,13 @@ const PAGE_SCRIPT = String.raw`async () => {
       }
       $('#settings-tab-prefs').click();
       await waitFor(() => shown($('#settings-pane-prefs')), '外观与偏好面板未打开');
+      // 验证字号简化为「小 / 标准 / 大」且设置页已清除多余解释小字
+      if ($('[data-font-size="s"]').textContent.trim() !== '小' || $('[data-font-size="l"]').textContent.trim() !== '大') {
+        throw new Error('字号按钮文案未精简为「小 / 标准 / 大」');
+      }
+      if ($('#settings-pane-prefs').textContent.includes('全站语义色彩变量') || $('#settings-modal .settings-pane-head p')) {
+        throw new Error('设置页仍残留多余解释小字');
+      }
       $('[data-theme-mode="dark"]').click();
       await waitFor(() => document.documentElement.dataset.theme === 'dark', '深色模式切换未写入 data-theme=dark');
       $('#pref-accent-select .n-base-selection').click();
@@ -846,13 +898,74 @@ const PAGE_SCRIPT = String.raw`async () => {
       await waitFor(() => document.documentElement.dataset.font === 'l', '大字舒展模式未正确写入 data-font=l');
       $('[data-font-size="m"]').click();
       await waitFor(() => document.documentElement.dataset.font === 'm', '切回标准字号失败');
+      $('#pref-bg-select .n-base-selection').click();
+      await waitFor(() => [...document.querySelectorAll('.n-base-select-option')].some(el => el.textContent.includes('微点纸纹')), '页面背景下拉菜单未展开');
+      [...document.querySelectorAll('.n-base-select-option')].find(el => el.textContent.includes('微点纸纹')).click();
+      await waitFor(() => document.documentElement.dataset.bg === 'dots', '页面背景切换未写入 data-bg=dots');
       $('#pref-liquid-glass').click();
       await waitFor(
-        () => document.documentElement.dataset.glass === 'liquid' && Boolean($('#lg-pill-filter')) && Boolean($('.settings-modal-nav .lg-glide-pill')),
-        '开启液态玻璃后未挂载按键折射滤镜或导航滑行玻璃胶囊',
+        () => document.documentElement.dataset.glass === 'liquid'
+          && Boolean($('#lg-pill-filter'))
+          && Boolean($('.settings-modal-nav .lg-glide-pill'))
+          && Boolean($('.settings-modal-nav .lg-hover-pill')),
+        '开启液态玻璃后未挂载按键折射滤镜或双层导航滑行玻璃胶囊',
       );
+      // 验证双层分离液态玻璃：切到工作区与备份后，鼠标划过外观与偏好时独立悬浮胶囊丝滑追随、移出后原地淡出，激活胶囊始终稳态不跳
+      $('#settings-tab-account').click();
+      await waitFor(() => $('#settings-tab-account').classList.contains('active'), '切到工作区与备份失败');
+      await new Promise(r => setTimeout(r, 420));
+      const pillBeforeY = $('.settings-modal-nav .lg-glide-pill').getBoundingClientRect().top;
+      const acctBtnY = $('#settings-tab-account').getBoundingClientRect().top;
+      if (Math.abs(pillBeforeY - acctBtnY) > 12) throw new Error('切到工作区与备份后激活液态玻璃胶囊未对齐到激活项');
+      const prefsRect = $('#settings-tab-prefs').getBoundingClientRect();
+      $('#settings-tab-prefs').dispatchEvent(new PointerEvent('pointermove', {
+        bubbles: true,
+        clientX: prefsRect.left + prefsRect.width / 2,
+        clientY: prefsRect.top + prefsRect.height / 2,
+      }));
+      await waitFor(() => getComputedStyle($('.settings-modal-nav .lg-hover-pill')).opacity !== '0', '鼠标划过其他选项时独立液态悬浮胶囊未显现');
+      const hoverPillY = $('.settings-modal-nav .lg-hover-pill').getBoundingClientRect().top;
+      if (Math.abs(hoverPillY - prefsRect.top) > 12) throw new Error('独立液态悬浮胶囊未跟随到悬浮项');
+      $('.settings-modal-nav').dispatchEvent(new PointerEvent('pointerleave', { bubbles: true }));
+      await waitFor(() => parseFloat(getComputedStyle($('.settings-modal-nav .lg-hover-pill')).opacity) < 0.1, '鼠标移出设置导航后悬浮胶囊未原地淡出');
+      const pillAfterY = $('.settings-modal-nav .lg-glide-pill').getBoundingClientRect().top;
+      if (Math.abs(pillAfterY - acctBtnY) > 12) throw new Error('鼠标移出设置侧边栏边缘后激活液态玻璃胶囊发生乱跳');
+      $('#settings-tab-prefs').click();
+      await waitFor(() => shown($('#settings-pane-prefs')), '切回外观与偏好面板失败');
+      // 验证模型管理新增单个模型删除按钮 + 任意渠道（含内置预设）均显示删除渠道按钮
+      $('#settings-tab-ai').click();
+      await waitFor(() => shown($('#settings-pane-ai')), '模型与连接面板未打开');
+      if (!shown($('#delete-provider-btn'))) {
+        throw new Error('内置供应商未显示红色「删除渠道」按钮');
+      }
+      $('#model-visibility-trigger').click();
+      await waitFor(() => shown($('#model-visibility-panel')), '模型选择面板未展开');
+      set('#custom-model-add-input', 'temp-delete-me-model');
+      await waitFor(() => $('#add-custom-model-btn')?.disabled === false, '输入自定义模型后添加按钮未解锁');
+      $('#add-custom-model-btn').click();
+      await waitFor(() => Boolean(document.querySelector('[data-delete-model="temp-delete-me-model"]')), '添加自定义模型后未渲染单条删除按钮');
+      document.querySelector('[data-delete-model="temp-delete-me-model"]').click();
+      await waitFor(() => !document.querySelector('[data-delete-model="temp-delete-me-model"]'), '点击单条删除按钮未能移除模型');
+      $('#settings-tab-prefs').click();
+      await waitFor(() => shown($('#settings-pane-prefs')), '切回外观与偏好失败');
+      // 验证 English 语言下拉切换与切回简体中文
+      $('#pref-locale-select .n-base-selection').click();
+      await waitFor(() => [...document.querySelectorAll('.n-base-select-option')].some(el => el.textContent.trim() === 'English'), '语言下拉菜单未展开');
+      [...document.querySelectorAll('.n-base-select-option')].find(el => el.textContent.trim() === 'English').click();
+      await waitFor(
+        () => document.documentElement.lang === 'en' && $('#settings-modal-title').textContent.includes('Settings'),
+        '切换到 English 后未更新页面语言与标题',
+      );
+      $('#pref-locale-select .n-base-selection').click();
+      await waitFor(() => [...document.querySelectorAll('.n-base-select-option')].some(el => el.textContent.includes('简体中文')), '切回中文下拉未展开');
+      [...document.querySelectorAll('.n-base-select-option')].find(el => el.textContent.includes('简体中文')).click();
+      await waitFor(() => document.documentElement.lang === 'zh-CN' && $('#settings-modal-title').textContent.includes('设置'), '切回简体中文失败');
       $('#pref-liquid-glass').click();
       await waitFor(() => document.documentElement.dataset.glass === 'standard', '关闭液态玻璃后未恢复 data-glass=standard');
+      $('#pref-bg-select .n-base-selection').click();
+      await waitFor(() => [...document.querySelectorAll('.n-base-select-option')].some(el => el.textContent.includes('纯净留白')), '恢复纯净留白下拉未展开');
+      [...document.querySelectorAll('.n-base-select-option')].find(el => el.textContent.includes('纯净留白')).click();
+      await waitFor(() => document.documentElement.dataset.bg === 'clean', '恢复默认纯净留白背景失败');
       $('#pref-accent-select .n-base-selection').click();
       await waitFor(() => [...document.querySelectorAll('.n-base-select-option')].some(el => el.textContent.includes('珊瑚红')), '恢复珊瑚红下拉未展开');
       [...document.querySelectorAll('.n-base-select-option')].find(el => el.textContent.includes('珊瑚红')).click();
@@ -877,10 +990,54 @@ const PAGE_SCRIPT = String.raw`async () => {
   await step('侧边栏折叠与设置弹窗检查', async () => {
     $('#toggle-sidebar-btn').click();
     await waitFor(() => $('#sidebar').classList.contains('is-collapsed'), '侧边栏未能收起');
+    // 验证收缩后悬停按钮弹出的 Tooltip 具备高对比深底白字（不会出现白底白字）
+    $('#toggle-sidebar-btn').dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+    await waitFor(() => {
+      const tip = document.querySelector('.n-popover.n-tooltip');
+      return tip && shown(tip) && tip.textContent.includes('展开侧边栏');
+    }, '收缩侧边栏后悬停未显示文字提示');
+    const tipStyle = getComputedStyle(document.querySelector('.n-popover.n-tooltip'));
+    if (tipStyle.backgroundColor === tipStyle.color || tipStyle.backgroundColor === 'rgb(255, 255, 255)') {
+      throw new Error('收缩侧边栏提示气泡对比度异常：bg=' + tipStyle.backgroundColor + ', color=' + tipStyle.color);
+    }
+    $('#toggle-sidebar-btn').dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
     $('#toggle-sidebar-btn').click();
     await waitFor(() => !$('#sidebar').classList.contains('is-collapsed'), '侧边栏未能重新展开');
+    // 验证知识库和创作空间顶部切换标签具备圆角（液态玻璃悬停不为直角矩形）
+    await go('sources');
+    const srcTabRadius = parseFloat(getComputedStyle(document.querySelector('#page-sources .ios-seg-btn')).borderTopLeftRadius);
+    if (!Number.isFinite(srcTabRadius) || srcTabRadius < 8) {
+      throw new Error('知识库切换标签缺少圆角：' + srcTabRadius + 'px');
+    }
+    await go('studio');
+    const studioTabRadius = parseFloat(getComputedStyle(document.querySelector('#page-studio .ios-seg-btn')).borderTopLeftRadius);
+    if (!Number.isFinite(studioTabRadius) || studioTabRadius < 8) {
+      throw new Error('创作空间切换标签缺少圆角：' + studioTabRadius + 'px');
+    }
     $('#open-settings-modal').click();
     await waitFor(() => shown($('#settings-modal')), '设置弹窗未打开');
+    if ($('#settings-pane-prefs').textContent.includes('快捷键与关于')) {
+      throw new Error('外观与偏好中仍残留快捷键与关于区块');
+    }
+    $('#settings-tab-profile').click();
+    await waitFor(() => shown($('#settings-pane-profile')), '账号人设底稿面板未打开');
+    if (document.querySelector('#modal-profile-form input[name="name"]') || document.querySelector('#modal-profile-form input[name="goal"]')) {
+      throw new Error('人设底稿中仍残留工作空间名称或当前目标输入框');
+    }
+    if (!$('#profile-platform-select') || !$('#profile-writing-rules')) {
+      throw new Error('人设底稿缺少发布平台下拉框或写作要求与禁忌输入框');
+    }
+    if (!$('#profile-platform-select .n-base-selection--multiple')) {
+      throw new Error('发布平台下拉框未启用多选模式');
+    }
+    const badPlatRes = await fetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: '小红书<script>' }),
+    });
+    if (badPlatRes.status !== 400) {
+      throw new Error('后端未拦截包含特殊符号的发布平台：HTTP ' + badPlatRes.status);
+    }
     $('#settings-tab-account').click();
     await waitFor(() => shown($('#settings-pane-account')), '工作区与备份面板未打开');
     if (!$('#account-display-role').textContent.includes('本地单机模式')) throw new Error('本地模式说明未渲染');
@@ -1019,11 +1176,27 @@ const MULTI_TENANT_SCRIPT = String.raw`async () => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   };
-  const clickTab = label => {
-    const tabs = [...document.querySelectorAll('.n-tabs-tab')];
-    const target = tabs.find(el => (el.textContent || '').trim() === label);
-    if (!target) throw new Error('未找到认证页签: ' + label);
-    target.click();
+  const solveSliderCaptcha = async () => {
+    await waitFor(() => shown($('#slider-captcha-modal')) && Boolean($('#slider-captcha-modal')?.dataset?.challengeId));
+    const cid = $('#slider-captcha-modal').dataset.challengeId;
+    const target = await (await fetch('/api/auth/dev-captcha?id=' + encodeURIComponent(cid))).json();
+    const thumb = $('#captcha-slider-thumb');
+    const rect = thumb.getBoundingClientRect();
+    const startX = rect.left + rect.width / 2;
+    const startY = rect.top + rect.height / 2;
+    const maxThumbTravel = 310 - 44 - 6;
+    const dragDx = (target.targetX / 250) * maxThumbTravel;
+    thumb.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: startX, clientY: startY }));
+    const steps = 10;
+    for (let i = 1; i <= steps; i += 1) {
+      await sleepMs(26);
+      const x = startX + (dragDx * i) / steps;
+      const y = startY + (i % 2 === 0 ? 1 : -1);
+      thumb.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, clientX: x, clientY: y }));
+    }
+    await sleepMs(26);
+    thumb.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, clientX: startX + dragDx, clientY: startY }));
+    await waitFor(() => !shown($('#slider-captcha-modal')));
   };
   const results = [];
   const check = (name, ok, detail = '') => results.push({ name, ok: Boolean(ok), detail });
@@ -1035,21 +1208,20 @@ const MULTI_TENANT_SCRIPT = String.raw`async () => {
     check('multi_tenant：登录页窄屏无溢出', false, String(document.documentElement.scrollWidth));
   }
 
-  // 2. 用户 A 注册与邮箱收码
-  clickTab('邮箱注册');
+  // 2. 用户 A 注册、完成滑动拼图人机验证与邮箱收码（极简 3 框表单）
+  $('#goto-register-btn').click();
   await waitFor(() => shown($('#auth-register-form')));
   setVal('#reg-email-input', 'creator-a@example.com');
   $('#reg-send-code-btn').click();
+  await solveSliderCaptcha();
   await waitFor(() => Boolean($('#auth-info-message')?.textContent?.includes('验证码')));
   const inboxA = await (await fetch('/api/auth/dev-inbox?email=creator-a%40example.com')).json();
   const codeA = inboxA.messages?.[0]?.code || '';
   setVal('#reg-code-input', codeA);
-  setVal('#reg-name-input', '创作者A');
   setVal('#reg-password-input', 'AlphaPass2026!');
-  setVal('#reg-confirm-input', 'AlphaPass2026!');
   $('#auth-register-submit').click();
   await waitFor(() => shown($('#sidebar')) && shown($('#pages')));
-  check('multi_tenant：用户 A 完成注册并自动进入隔离工作台', shown($('#sidebar')) && !shown($('#auth-page')));
+  check('multi_tenant：用户 A 完成滑动人机验证、极简注册并进入隔离工作台', shown($('#sidebar')) && !shown($('#auth-page')));
 
   // 3. 验证 Access Token 未落盘 localStorage
   const lsKeys = Object.keys(localStorage).join(',');
@@ -1074,26 +1246,31 @@ const MULTI_TENANT_SCRIPT = String.raw`async () => {
   await waitFor(() => document.body.textContent.includes('sk-us'));
   check('multi_tenant：用户 A 可独立配置 BYOK 密钥并创建资料', document.body.textContent.includes('sk-us'));
 
-  // 5. 用户 A 退出登录
+  // 5. 用户 A 退出登录（顺带验证设置页已清理多余小字与「退出所有设备」）
   $('#settings-tab-account').click();
   await waitFor(() => shown($('#settings-pane-account')));
-  check('multi_tenant：设置页展示账号邮箱与加密脱敏信息', document.body.textContent.includes('creator-a@example.com'));
+  const cleanAccountCopy = document.body.textContent.includes('creator-a@example.com')
+    && !document.body.textContent.includes('含继承资产')
+    && !document.body.textContent.includes('按个人账号强隔离')
+    && !$('#logout-all-btn')
+    && Boolean($('#open-change-password-btn'))
+    && shown($('#logout-btn'));
+  check('multi_tenant：设置页精简为单行卡片、密码收进弹窗且右下角显示退出登录', cleanAccountCopy);
   $('#logout-btn').click();
   await waitFor(() => shown($('#auth-page')));
   check('multi_tenant：退出登录清空状态并回到认证页', shown($('#auth-page')) && !$('#sidebar'));
 
   // 6. 用户 B 注册并验证完全隔离
-  clickTab('邮箱注册');
+  $('#goto-register-btn').click();
   await waitFor(() => shown($('#auth-register-form')));
   setVal('#reg-email-input', 'creator-b@example.com');
   $('#reg-send-code-btn').click();
+  await solveSliderCaptcha();
   await waitFor(() => Boolean($('#auth-info-message')?.textContent?.includes('验证码')));
   const inboxB = await (await fetch('/api/auth/dev-inbox?email=creator-b%40example.com')).json();
   const codeB = inboxB.messages?.[0]?.code || '';
   setVal('#reg-code-input', codeB);
-  setVal('#reg-name-input', '创作者B');
   setVal('#reg-password-input', 'BetaPass2026!');
-  setVal('#reg-confirm-input', 'BetaPass2026!');
   $('#auth-register-submit').click();
   await waitFor(() => shown($('#sidebar')) && shown($('#pages')));
   document.querySelector('[data-page="sources"]').click();
@@ -1106,21 +1283,51 @@ const MULTI_TENANT_SCRIPT = String.raw`async () => {
   const seesAKey = document.body.textContent.includes('sk-us');
   check('multi_tenant：用户 B 完全看不见用户 A 的资料与模型密钥', !seesA && !seesAKey);
 
-  // 7. 用户 B 修改密码并测试重登
+  // 7. 用户 B 通过弹窗修改密码并测试重登，同时验证重置密码页含确认新密码二次校验
   $('#settings-tab-account').click();
+  await waitFor(() => shown($('#open-change-password-btn')));
+  $('#open-change-password-btn').click();
   await waitFor(() => shown($('#change-password-form')));
   setVal('#current-password-input', 'BetaPass2026!');
   setVal('#new-password-input', 'BetaPassNew888!');
   setVal('#confirm-password-input', 'BetaPassNew888!');
   $('#submit-change-password-btn').click();
-  await waitFor(() => (document.querySelector('#toast-region')?.textContent || '').includes('密码已更新'));
+  await waitFor(() => !shown($('#change-password-modal')) && (document.querySelector('#toast-region')?.textContent || '').includes('密码已更新'));
   $('#logout-btn').click();
   await waitFor(() => shown($('#auth-page')));
+  $('#goto-reset-btn').click();
+  await waitFor(() => shown($('#reset-password-input')) && shown($('#reset-confirm-input')));
+  $('#back-to-login-btn').click();
+  await waitFor(() => shown($('#login-email-input')));
   setVal('#login-email-input', 'creator-b@example.com');
   setVal('#login-password-input', 'BetaPassNew888!');
   $('#auth-login-submit').click();
   await waitFor(() => shown($('#sidebar')));
-  check('multi_tenant：用户 B 改密后用新密码成功重登', shown($('#sidebar')));
+  check('multi_tenant：弹窗改密、重置密码二次确认框及新密码重登均通过', shown($('#sidebar')));
+
+  // 8. 验证登录页中英文切换与「邮箱验证码免密登录」全流程
+  $('#open-settings-modal').click();
+  await waitFor(() => shown($('#settings-modal')));
+  $('#settings-tab-account').click();
+  await waitFor(() => shown($('#logout-btn')));
+  $('#logout-btn').click();
+  await waitFor(() => shown($('#auth-page')));
+  $('#auth-toggle-locale').click();
+  await waitFor(() => document.documentElement.lang === 'en' && $('#auth-page-title').textContent.includes('Sign in'));
+  $('#auth-toggle-locale').click();
+  await waitFor(() => document.documentElement.lang === 'zh-CN');
+  $('#login-mode-code').click();
+  await waitFor(() => shown($('#login-code-input')));
+  setVal('#login-email-input', 'creator-b@example.com');
+  $('#login-send-code-btn').click();
+  await solveSliderCaptcha();
+  await waitFor(() => Boolean($('#auth-info-message')?.textContent));
+  const inboxLoginB = await (await fetch('/api/auth/dev-inbox?email=creator-b%40example.com')).json();
+  const loginOtpB = (inboxLoginB.messages || []).find(m => m.purpose === 'login')?.code || '';
+  setVal('#login-code-input', loginOtpB);
+  $('#auth-login-submit').click();
+  await waitFor(() => shown($('#sidebar')));
+  check('multi_tenant：登录页语言切换与邮箱验证码快捷登录全流程通过', shown($('#sidebar')));
 
   return { results };
 }`;

@@ -2,25 +2,25 @@
           <div id="settings-pane-logs" style="display:flex;flex-direction:column;gap:14px;">
             <div class="usage-summary-grid">
               <div class="usage-stat-card">
-                <span class="usage-stat-label">今日估算消费</span>
+                <span class="usage-stat-label">{{ wb.l('今日估算消费', 'Est. Spend Today') }}</span>
                 <strong id="logs-today-spent" class="usage-stat-value">{{ formatUsageCost(logsSummary?.todaySpentCny) }}</strong>
               </div>
               <div class="usage-stat-card">
-                <span class="usage-stat-label">今日调用次数</span>
-                <strong id="logs-today-attempts" class="usage-stat-value">{{ formatNumber(logsSummary?.todayAttempts || 0) }} 次</strong>
+                <span class="usage-stat-label">{{ wb.l('今日调用次数', 'Calls Today') }}</span>
+                <strong id="logs-today-attempts" class="usage-stat-value">{{ formatNumber(logsSummary?.todayAttempts || 0) }} {{ wb.l('次', '') }}</strong>
               </div>
               <div class="usage-stat-card">
-                <span class="usage-stat-label">累计估算消费</span>
+                <span class="usage-stat-label">{{ wb.l('累计估算消费', 'Total Est. Spend') }}</span>
                 <strong id="logs-total-spent" class="usage-stat-value">{{ formatUsageCost(logsSummary?.totalSpentCny) }}</strong>
               </div>
               <div class="usage-stat-card">
-                <span class="usage-stat-label">累计 Token 消耗</span>
+                <span class="usage-stat-label">{{ wb.l('累计 Token 消耗', 'Total Tokens') }}</span>
                 <strong id="logs-total-tokens" class="usage-stat-value">{{ formatNumber(logsSummary?.totalTokens || 0) }}</strong>
               </div>
             </div>
 
             <div class="ios-header-row" style="gap:8px;flex-wrap:wrap;">
-              <div class="logs-filter-group" role="group" aria-label="按状态筛选运行记录">
+              <div class="logs-filter-group" role="group" :aria-label="wb.l('按状态筛选运行记录', 'Filter logs by status')">
                 <button
                   id="logs-filter-all"
                   type="button"
@@ -29,7 +29,7 @@
                   :disabled="wb.usageLogsLoading.value"
                   @click="wb.loadUsageLogs('all')"
                 >
-                  全部
+                  {{ wb.l('全部', 'All') }}
                 </button>
                 <button
                   id="logs-filter-success"
@@ -39,7 +39,7 @@
                   :disabled="wb.usageLogsLoading.value"
                   @click="wb.loadUsageLogs('success')"
                 >
-                  仅成功
+                  {{ wb.l('仅成功', 'Succeeded') }}
                 </button>
                 <button
                   id="logs-filter-failed"
@@ -49,7 +49,7 @@
                   :disabled="wb.usageLogsLoading.value"
                   @click="wb.loadUsageLogs('failed')"
                 >
-                  仅失败
+                  {{ wb.l('仅失败', 'Failed') }}
                 </button>
               </div>
               <n-button
@@ -59,13 +59,9 @@
                 :loading="wb.usageLogsLoading.value"
                 @click="wb.loadUsageLogs(wb.usageLogsFilter.value)"
               >
-                刷新记录
+                {{ wb.l('刷新记录', 'Refresh') }}
               </n-button>
             </div>
-
-            <p class="muted-label" style="font-size:12px;line-height:1.5;">
-              仅显示最近 50 条调用记录（不含 API Key），估算金额仅供参考。
-            </p>
 
             <n-alert v-if="wb.usageLogsError.value" type="error" :bordered="false">
               {{ wb.usageLogsError.value }}
@@ -73,10 +69,10 @@
 
             <div id="ai-usage-logs-list" class="usage-logs-list">
               <p v-if="wb.usageLogsLoading.value && !wb.usageLogs.value.length" class="muted-label" style="padding:12px 0;">
-                正在加载运行记录…
+                {{ wb.l('正在加载运行记录…', 'Loading usage logs…') }}
               </p>
               <p v-else-if="!wb.usageLogs.value.length" class="muted-label" style="padding:12px 0;">
-                暂无符合条件的 AI 调用记录。
+                {{ wb.l('暂无符合条件的 AI 调用记录。', 'No matching AI usage logs.') }}
               </p>
               <article v-for="log in wb.usageLogs.value" :key="log.id" class="usage-log-card">
                 <div class="usage-log-head">
@@ -84,27 +80,27 @@
                     <n-tag size="small" round :type="logStatusTagType(log.status)" :bordered="false">
                       {{ logStatusLabel(log.status) }}
                     </n-tag>
-                    <strong style="font-size:13.5px;color:var(--text-primary);">{{ log.taskLabel || 'AI 调用' }}</strong>
+                    <strong style="font-size:13.5px;color:var(--text-primary);">{{ log.taskLabel || wb.l('AI 调用', 'AI Call') }}</strong>
                     <span class="usage-log-model">{{ log.provider }} · {{ log.model }}</span>
                   </div>
                   <span class="muted-label" style="font-size:12px;">{{ formatDate(log.createdAt) }}</span>
                 </div>
 
                 <div class="usage-log-metrics">
-                  <span>耗时：{{ formatDuration(log.durationMs) }}</span>
-                  <span>Token：输入 {{ formatNumber(log.promptTokens) }} / 输出 {{ formatNumber(log.completionTokens) }}（共 {{ formatNumber(log.totalTokens) }}）</span>
-                  <span>估算：{{ formatUsageCost(log.estimatedCny) }}</span>
+                  <span>{{ wb.l('耗时：', 'Latency: ') }}{{ formatDuration(log.durationMs) }}</span>
+                  <span>{{ wb.l(`Token：输入 ${formatNumber(log.promptTokens)} / 输出 ${formatNumber(log.completionTokens)}（共 ${formatNumber(log.totalTokens)}）`, `Tokens: ${formatNumber(log.promptTokens)} in / ${formatNumber(log.completionTokens)} out (${formatNumber(log.totalTokens)} total)`) }}</span>
+                  <span>{{ wb.l('估算：', 'Est.: ') }}{{ formatUsageCost(log.estimatedCny) }}</span>
                 </div>
 
                 <div v-if="log.errorMessage" class="usage-log-error">
-                  失败原因：{{ log.errorMessage }}
+                  {{ wb.l('失败原因：', 'Error: ') }}{{ log.errorMessage }}
                 </div>
 
                 <details v-if="log.responseShape && (log.responseShape.contentPreview || log.responseShape.finishReason)" class="usage-log-details">
-                  <summary>查看脱敏响应摘要</summary>
+                  <summary>{{ wb.l('查看脱敏响应摘要', 'View redacted response summary') }}</summary>
                   <div class="usage-log-shape-meta">
-                    <span v-if="log.responseShape.finishReason">结束状态：{{ log.responseShape.finishReason }}</span>
-                    <span v-if="log.responseShape.toolCalls">工具调用：{{ log.responseShape.toolCalls }} 次</span>
+                    <span v-if="log.responseShape.finishReason">{{ wb.l('结束状态：', 'Finish reason: ') }}{{ log.responseShape.finishReason }}</span>
+                    <span v-if="log.responseShape.toolCalls">{{ wb.l(`工具调用：${log.responseShape.toolCalls} 次`, `Tool calls: ${log.responseShape.toolCalls}`) }}</span>
                   </div>
                   <pre v-if="log.responseShape.contentPreview" class="usage-log-preview">{{ log.responseShape.contentPreview }}</pre>
                 </details>
@@ -133,9 +129,9 @@ watch(
 );
 
 function logStatusLabel(status) {
-  if (status === 'success') return '成功';
-  if (status === 'failed') return '失败';
-  return '进行中';
+  if (status === 'success') return props.wb.l('成功', 'Success');
+  if (status === 'failed') return props.wb.l('失败', 'Failed');
+  return props.wb.l('进行中', 'Running');
 }
 
 function logStatusTagType(status) {

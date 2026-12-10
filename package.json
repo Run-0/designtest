@@ -13,6 +13,7 @@
     "start": "node server.mjs --open",
     "serve": "node server.mjs",
     "migrate:creds": "node scripts/migrate-dpapi-to-gcm.mjs",
+    "test:mail": "node scripts/verify-mail.mjs",
     "test": "node --test",
     "ui-check": "node evaluation/ui-check.mjs"
   },

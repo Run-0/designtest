@@ -1,16 +1,20 @@
 <template>
-  <aside id="sidebar" class="sidebar" :class="{ 'is-collapsed': collapsed }" aria-label="主导航">
+  <aside id="sidebar" class="sidebar" :class="{ 'is-collapsed': collapsed }" :aria-label="l('主导航', 'Main navigation')">
     <div class="sidebar-top">
-      <button
-        id="toggle-sidebar-btn"
-        class="icon-btn"
-        type="button"
-        title="收起/展开侧边栏"
-        aria-label="收起或展开侧边栏"
-        @click="$emit('toggle-collapse')"
-      >
-        <AppIcon name="sidebar" />
-      </button>
+      <n-tooltip placement="right" :disabled="!collapsed" :delay="60" :duration="80">
+        <template #trigger>
+          <button
+            id="toggle-sidebar-btn"
+            class="icon-btn"
+            type="button"
+            :aria-label="collapsed ? l('展开侧边栏', 'Expand sidebar') : l('收起侧边栏', 'Collapse sidebar')"
+            @click="$emit('toggle-collapse')"
+          >
+            <AppIcon name="sidebar" />
+          </button>
+        </template>
+        {{ l('展开侧边栏', 'Expand sidebar') }}
+      </n-tooltip>
     </div>
 
     <nav
@@ -27,17 +31,30 @@
         :style="navPill.pillStyle()"
         aria-hidden="true"
       ></div>
+      <div
+        v-if="liquidGlass"
+        class="lg-hover-pill"
+        :class="{ 'is-instant': navPill.hoverPill.instant, 'is-pressed': navPill.hoverPill.pressed }"
+        :style="navPill.hoverPillStyle()"
+        aria-hidden="true"
+      ></div>
       <div class="tree-group" :class="{ collapsed: planCollapsed }">
-        <button
-          class="tree-parent"
-          type="button"
-          :aria-expanded="!planCollapsed"
-          @click="planCollapsed = !planCollapsed"
-        >
-          <AppIcon name="plan" />
-          <span class="nav-label">选题策划</span>
-          <AppIcon name="chevron" class="chevron-icon" />
-        </button>
+        <n-tooltip placement="right" :disabled="!collapsed" :delay="60" :duration="80">
+          <template #trigger>
+            <button
+              class="tree-parent"
+              type="button"
+              :aria-expanded="!planCollapsed"
+              :aria-label="l('选题策划', 'Planning')"
+              @click="onGroupClick('plan')"
+            >
+              <AppIcon name="plan" />
+              <span class="nav-label">{{ l('选题策划', 'Planning') }}</span>
+              <AppIcon name="chevron" class="chevron-icon" />
+            </button>
+          </template>
+          {{ l('选题策划', 'Planning') }}
+        </n-tooltip>
         <div class="tree-children">
           <button
             class="nav-link"
@@ -47,7 +64,7 @@
             type="button"
             @click="$emit('navigate', 'planning')"
           >
-            <span class="nav-label">待写选题</span>
+            <span class="nav-label">{{ l('待写选题', 'Topic Queue') }}</span>
           </button>
           <button
             class="nav-link"
@@ -57,46 +74,64 @@
             type="button"
             @click="$emit('navigate', 'idea')"
           >
-            <span class="nav-label">评估新想法</span>
+            <span class="nav-label">{{ l('评估新想法', 'Evaluate Idea') }}</span>
           </button>
         </div>
       </div>
 
-      <button
-        class="nav-link top-link"
-        :class="{ active: activePage === 'studio' }"
-        :aria-current="activePage === 'studio' ? 'page' : undefined"
-        data-page="studio"
-        type="button"
-        @click="$emit('navigate', 'studio')"
-      >
-        <AppIcon name="studio" />
-        <span class="nav-label">创作空间</span>
-      </button>
+      <n-tooltip placement="right" :disabled="!collapsed" :delay="60" :duration="80">
+        <template #trigger>
+          <button
+            class="nav-link top-link"
+            :class="{ active: activePage === 'studio' }"
+            :aria-current="activePage === 'studio' ? 'page' : undefined"
+            :aria-label="l('创作空间', 'Studio')"
+            data-page="studio"
+            type="button"
+            @click="$emit('navigate', 'studio')"
+          >
+            <AppIcon name="studio" />
+            <span class="nav-label">{{ l('创作空间', 'Studio') }}</span>
+          </button>
+        </template>
+        {{ l('创作空间', 'Studio') }}
+      </n-tooltip>
 
-      <button
-        class="nav-link top-link"
-        :class="{ active: activePage === 'sources' }"
-        :aria-current="activePage === 'sources' ? 'page' : undefined"
-        data-page="sources"
-        type="button"
-        @click="$emit('navigate', 'sources')"
-      >
-        <AppIcon name="book" />
-        <span class="nav-label">知识库</span>
-      </button>
+      <n-tooltip placement="right" :disabled="!collapsed" :delay="60" :duration="80">
+        <template #trigger>
+          <button
+            class="nav-link top-link"
+            :class="{ active: activePage === 'sources' }"
+            :aria-current="activePage === 'sources' ? 'page' : undefined"
+            :aria-label="l('知识库', 'Knowledge Base')"
+            data-page="sources"
+            type="button"
+            @click="$emit('navigate', 'sources')"
+          >
+            <AppIcon name="book" />
+            <span class="nav-label">{{ l('知识库', 'Knowledge Base') }}</span>
+          </button>
+        </template>
+        {{ l('知识库', 'Knowledge Base') }}
+      </n-tooltip>
 
       <div class="tree-group" :class="{ collapsed: publishCollapsed }">
-        <button
-          class="tree-parent"
-          type="button"
-          :aria-expanded="!publishCollapsed"
-          @click="publishCollapsed = !publishCollapsed"
-        >
-          <AppIcon name="publish" />
-          <span class="nav-label">发布与复盘</span>
-          <AppIcon name="chevron" class="chevron-icon" />
-        </button>
+        <n-tooltip placement="right" :disabled="!collapsed" :delay="60" :duration="80">
+          <template #trigger>
+            <button
+              class="tree-parent"
+              type="button"
+              :aria-expanded="!publishCollapsed"
+              :aria-label="l('发布与复盘', 'Publish & Review')"
+              @click="onGroupClick('publish')"
+            >
+              <AppIcon name="publish" />
+              <span class="nav-label">{{ l('发布与复盘', 'Publish & Review') }}</span>
+              <AppIcon name="chevron" class="chevron-icon" />
+            </button>
+          </template>
+          {{ l('发布与复盘', 'Publish & Review') }}
+        </n-tooltip>
         <div class="tree-children">
           <button
             class="nav-link"
@@ -106,7 +141,7 @@
             type="button"
             @click="$emit('navigate', 'publish')"
           >
-            <span class="nav-label">发布管理</span>
+            <span class="nav-label">{{ l('发布管理', 'Publishing') }}</span>
           </button>
           <button
             class="nav-link"
@@ -116,7 +151,7 @@
             type="button"
             @click="$emit('navigate', 'report')"
           >
-            <span class="nav-label">数据复盘</span>
+            <span class="nav-label">{{ l('数据复盘', 'Analytics') }}</span>
           </button>
           <button
             class="nav-link"
@@ -126,44 +161,74 @@
             type="button"
             @click="$emit('navigate', 'diagnose')"
           >
-            <span class="nav-label">AI 诊断</span>
+            <span class="nav-label">{{ l('AI 诊断', 'AI Diagnose') }}</span>
           </button>
         </div>
       </div>
     </nav>
 
     <div class="sidebar-footer">
-      <button id="open-settings-modal" class="nav-link top-link" :class="{ active: settingsActive }" type="button" @click="$emit('open-settings')">
-        <AppIcon name="settings" />
-        <span class="nav-label">设置</span>
-      </button>
+      <n-tooltip placement="right" :disabled="!collapsed" :delay="60" :duration="80">
+        <template #trigger>
+          <button
+            id="open-settings-modal"
+            class="nav-link top-link"
+            :class="{ active: settingsActive }"
+            :aria-label="l('设置', 'Settings')"
+            type="button"
+            @click="$emit('open-settings')"
+          >
+            <AppIcon name="settings" />
+            <span class="nav-label">{{ l('设置', 'Settings') }}</span>
+          </button>
+        </template>
+        {{ l('设置', 'Settings') }}
+      </n-tooltip>
     </div>
   </aside>
 </template>
 
 <script setup>
 import { ref, watch } from 'vue';
+import { NTooltip } from 'naive-ui';
 import AppIcon from './AppIcon.vue';
 import { useLiquidNavPill } from '../composables/useLiquidNavPill.js';
 
 const props = defineProps({
+  wb: { type: Object, default: null },
   activePage: { type: String, required: true },
   settingsActive: { type: Boolean, default: false },
   collapsed: { type: Boolean, default: false },
   liquidGlass: { type: Boolean, default: false },
 });
 
-defineEmits(['navigate', 'toggle-collapse', 'open-settings']);
+function l(zh, en) {
+  return props.wb ? props.wb.l(zh, en) : zh;
+}
+
+const emit = defineEmits(['navigate', 'toggle-collapse', 'open-settings']);
 
 const navElRef = ref(null);
 const planCollapsed = ref(false);
 const publishCollapsed = ref(false);
 
+function onGroupClick(group) {
+  if (props.collapsed) {
+    if (group === 'plan') planCollapsed.value = false;
+    if (group === 'publish') publishCollapsed.value = false;
+    emit('toggle-collapse');
+    return;
+  }
+  if (group === 'plan') planCollapsed.value = !planCollapsed.value;
+  if (group === 'publish') publishCollapsed.value = !publishCollapsed.value;
+}
+
 const navPill = useLiquidNavPill(
   navElRef,
-  '.nav-link, .tree-parent',
+  '.nav-link',
   () => props.liquidGlass,
-  [() => props.activePage, () => props.settingsActive, () => props.collapsed, planCollapsed, publishCollapsed],
+  [() => props.activePage, () => props.settingsActive, () => props.collapsed, planCollapsed, publishCollapsed, () => props.wb?.prefs?.locale],
+  { hoverSelector: '.nav-link, .tree-parent' },
 );
 
 watch(() => props.activePage, page => {

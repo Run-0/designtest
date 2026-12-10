@@ -16,6 +16,39 @@ function text(value, label, max, required = true) {
   if (result.includes('\0')) fail(`${label}不能包含空字符。`);
   return result;
 }
+const MAX_PLATFORM_COUNT = 6;
+const MAX_PLATFORM_ITEM_LEN = 20;
+const PLATFORM_ITEM_RE = /^[A-Za-z0-9\u4e00-\u9fff]+(?: [A-Za-z0-9\u4e00-\u9fff]+)*$/;
+
+function validatePlatformList(value) {
+  if (typeof value !== 'string') fail('发布平台必须是文字。');
+  const trimmed = value.trim();
+  if (!trimmed) fail('请至少选择一个发布平台。');
+  if (trimmed.length > 100) fail('发布平台总长度最多 100 个字符。');
+  if (/[\0\r\n\t]/.test(trimmed)) fail('发布平台不能包含换行或控制字符。');
+  const rawParts = trimmed.split('、');
+  const cleaned = [];
+  const seen = new Set();
+  for (const part of rawParts) {
+    const item = part.trim();
+    if (!item) fail('发布平台格式无效，请不要包含多余的顿号或空项。');
+    if (Array.from(item).length > MAX_PLATFORM_ITEM_LEN) {
+      fail(`单个发布平台名称最多 ${MAX_PLATFORM_ITEM_LEN} 个字。`);
+    }
+    if (!PLATFORM_ITEM_RE.test(item)) {
+      fail('发布平台仅允许输入中文、英文字母、数字和词间空格，不能包含标点、特殊符号或表情。');
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      cleaned.push(item);
+    }
+  }
+  if (!cleaned.length) fail('请至少选择一个发布平台。');
+  if (cleaned.length > MAX_PLATFORM_COUNT) fail(`最多选择 ${MAX_PLATFORM_COUNT} 个发布平台。`);
+  const joined = cleaned.join('、');
+  if (joined.length > 100) fail('发布平台总长度最多 100 个字符。');
+  return joined;
+}
 function integer(value, label, min, max) {
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     fail(`${label}须为 ${min} 到 ${max} 之间的整数。`);
@@ -146,8 +179,9 @@ export function createInitialState() {
       name: '一人效率实验室',
       audience: '希望把学习与工作安排得更清楚的大学生和职场新人',
       positioning: '分享亲自验证过的工具用法与小方法，一篇内容解决一个具体问题',
-      platform: '小红书图文（人工发布）',
+      platform: '小红书图文',
       tone: '清楚、具体、不夸大，不虚构使用体验',
+      writingRules: '',
       weeklyHours: 3,
       goal: '每周完成 3 篇经过人工核实的图文，积累可复盘的内容记录',
     },
@@ -248,7 +282,7 @@ function review(state, item, maxEvents = 300) {
   }
   for (const caution of item.ai?.cautions ?? []) checks.push({ level: 'warning', message: caution });
   const bodyPoints = Array.from(item.body).length;
-  const conciseMode = /极简|短卡|每日一题/.test(`${state.profile.positioning}\n${state.profile.tone}`);
+  const conciseMode = /极简|短卡|每日一题/.test(`${state.profile.positioning}\n${state.profile.tone}\n${state.profile.writingRules || ''}`);
   if (item.ai) {
     if (!conciseMode && bodyPoints < 300) {
       checks.push({ level: 'warning', message: `当前 AI 草稿正文为 ${bodyPoints} 个字符（按码点计），严重短于本次起草目标 400—650 字，缺少充分的步骤展开，请人工补充。` });
@@ -355,12 +389,14 @@ function buildMetricsSnapshot(body, existingMetrics = null, defaultSource = 'man
 }
 
 function editProfile(state, body, maxEvents = 300) {
-  const limits = { name: 80, audience: 300, positioning: 600, platform: 100, tone: 300, goal: 600 };
+  const limits = { name: 80, audience: 300, positioning: 600, tone: 300, goal: 600 };
   for (const [key, max] of Object.entries(limits)) {
     if (own(body, key)) state.profile[key] = text(body[key], '账号资料', max);
   }
+  if (own(body, 'platform')) state.profile.platform = validatePlatformList(body.platform);
+  if (own(body, 'writingRules')) state.profile.writingRules = text(body.writingRules, '写作要求与禁忌', 600, false);
   if (own(body, 'weeklyHours')) state.profile.weeklyHours = integer(body.weeklyHours, '每周投入小时数', 1, 40);
-  event(state, 'profile', '账号定位已更新。已有草稿不会被覆盖。', maxEvents);
+  event(state, 'profile', '账号人设底稿已更新。已有草稿不会被覆盖。', maxEvents);
 }
 
 function importMetricsBatch(state, body, { maxItems = 500, maxEvents = 300 } = {}) {
@@ -512,6 +548,16 @@ export function mutate(original, method, path, body = {}, options = {}) {
       if (state.items.some(item => item.sourceIds.includes(source.id))) fail('该资料已被内容引用，不能删除。');
       state.sources = state.sources.filter(entry => entry.id !== source.id);
       event(state, 'source', `已删除资料「${source.title}」。`, maxEvents);
+    } else if (method === 'PATCH' && sourceMatch) {
+      const source = state.sources.find(entry => entry.id === sourceMatch[1]);
+      if (!source) fail('资料不存在。', 404);
+      if (source.kind === 'builtin') fail('内置示例资料不能直接修改，你可以新建一份自己的资料。');
+      if (!own(body, 'title') && !own(body, 'content')) {
+        fail('没有提交需要修改的资料标题或正文。');
+      }
+      if (own(body, 'title')) source.title = text(body.title, '资料标题', 200);
+      if (own(body, 'content')) source.content = text(body.content, '资料正文', 20000);
+      event(state, 'source', `已修改资料「${source.title}」。`, maxEvents);
     } else if (playbookMatch && method === 'PATCH') {
       if (!Array.isArray(state.playbook)) state.playbook = [];
       const entry = state.playbook.find(p => p.id === playbookMatch[1]);

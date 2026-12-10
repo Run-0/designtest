@@ -2,46 +2,46 @@
   <section id="page-report" class="page-shell" aria-labelledby="report-title">
     <div class="ios-header-row">
       <n-tabs type="segment" :value="'report'" style="max-width:160px;">
-        <n-tab name="report">数据复盘</n-tab>
+        <n-tab name="report">{{ wb.l('数据复盘', 'Analytics') }}</n-tab>
       </n-tabs>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <n-button id="report-go-diagnose-btn" type="primary" secondary size="small" @click="wb.navigate('diagnose')">去 AI 诊断</n-button>
-        <n-button size="small" quaternary @click="wb.navigate('publish')">查看已发布记录</n-button>
+        <n-button id="report-go-diagnose-btn" type="primary" secondary size="small" @click="wb.navigate('diagnose')">{{ wb.l('去 AI 诊断', 'AI Diagnose') }}</n-button>
+        <n-button size="small" quaternary @click="wb.navigate('publish')">{{ wb.l('查看已发布记录', 'Published Posts') }}</n-button>
         <n-button id="refresh-report" secondary size="small" :disabled="wb.busy.value || wb.reportLoading.value" @click="wb.loadReport()">
-          刷新数据
+          {{ wb.l('刷新数据', 'Refresh') }}
         </n-button>
       </div>
     </div>
 
     <!-- 1. 核心统计与全漏斗概览 -->
     <div class="ios-card report-card-guard">
-      <h1 id="report-title" class="sr-only" tabindex="-1">数据复盘</h1>
+      <h1 id="report-title" class="sr-only" tabindex="-1">{{ wb.l('数据复盘', 'Analytics') }}</h1>
 
-      <div v-if="wb.reportLoading.value" id="report-loading" class="muted-label" role="status">正在读取数据…</div>
+      <div v-if="wb.reportLoading.value" id="report-loading" class="muted-label" role="status">{{ wb.l('正在读取数据…', 'Loading analytics…') }}</div>
       <p v-if="wb.reportError.value" id="report-error" class="form-error" role="alert">{{ wb.reportError.value }}</p>
 
       <div id="report-stats" class="stat-row">
-        <div class="stat-box"><span>已发布</span><strong>{{ rep ? formatNumber(rep.publishedCount) : '—' }}</strong></div>
-        <div class="stat-box"><span>总浏览</span><strong>{{ rep ? formatNumber(rep.totals.views) : '—' }}</strong></div>
-        <div class="stat-box"><span>总互动</span><strong>{{ rep ? formatNumber(totalInteractions) : '—' }}</strong></div>
-        <div class="stat-box"><span>综合互动率</span><strong>{{ rep ? formatRate(rep.interactionRate) : '—' }}</strong></div>
+        <div class="stat-box"><span>{{ wb.l('已发布', 'Published') }}</span><strong>{{ rep ? formatNumber(rep.publishedCount) : '—' }}</strong></div>
+        <div class="stat-box"><span>{{ wb.l('总浏览', 'Total Views') }}</span><strong>{{ rep ? formatNumber(rep.totals.views) : '—' }}</strong></div>
+        <div class="stat-box"><span>{{ wb.l('总互动', 'Interactions') }}</span><strong>{{ rep ? formatNumber(totalInteractions) : '—' }}</strong></div>
+        <div class="stat-box"><span>{{ wb.l('综合互动率', 'Engagement Rate') }}</span><strong>{{ rep ? formatRate(rep.interactionRate) : '—' }}</strong></div>
       </div>
 
       <div id="report-funnel-stats" class="funnel-stat-row">
         <div class="funnel-box">
-          <span>累计曝光</span>
+          <span>{{ wb.l('累计曝光', 'Impressions') }}</span>
           <strong>{{ rep?.funnelTotals?.impressionsCount ? formatNumber(rep.funnelTotals.impressions) : '—' }}</strong>
         </div>
         <div class="funnel-box">
-          <span>平均封面点击率</span>
+          <span>{{ wb.l('平均封面点击率', 'Avg Cover CTR') }}</span>
           <strong>{{ rep?.funnelTotals?.ctrMeasuredCount ? formatRate(rep.funnelTotals.avgCoverCtr) : '—' }}</strong>
         </div>
         <div class="funnel-box">
-          <span>累计涨粉 / 分享</span>
+          <span>{{ wb.l('累计涨粉 / 分享', 'Followers / Shares') }}</span>
           <strong>{{ rep?.measuredCount ? `${formatNumber(rep.funnelTotals?.newFollowers ?? 0)} / ${formatNumber(rep.funnelTotals?.shares ?? 0)}` : '—' }}</strong>
         </div>
         <div class="funnel-box">
-          <span>平均观看时长</span>
+          <span>{{ wb.l('平均观看时长', 'Avg Read Time') }}</span>
           <strong>{{ rep?.funnelTotals?.watchMeasuredCount ? `${rep.funnelTotals.avgWatchSeconds}s` : '—' }}</strong>
         </div>
       </div>
@@ -51,9 +51,9 @@
     <div id="xhs-import-card" class="ios-card report-card-guard">
       <div class="ios-header-row" style="margin-bottom:8px;">
         <div>
-          <h2 style="font-size:15.5px;font-weight:600;margin:0;">导入小红书导出文件</h2>
+          <h2 style="font-size:15.5px;font-weight:600;margin:0;">{{ wb.l('导入小红书导出文件', 'Import Platform Metrics') }}</h2>
           <p class="muted-label" style="margin:4px 0 0;">
-            上传小红书「导出数据」的 .xlsx / .csv 文件，仅本机解析，不保存 Cookie。
+            {{ wb.l('上传小红书「导出数据」的 .xlsx / .csv 文件，仅本机解析，不保存 Cookie。', 'Upload exported .xlsx / .csv metrics locally. No platform cookies required.') }}
           </p>
         </div>
       </div>
@@ -76,11 +76,11 @@
         />
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;flex-wrap:wrap;">
           <div>
-            <p style="margin:0 0 4px;font-size:13.5px;font-weight:500;">拖放文件到此区域，或点击选择导出表格</p>
-            <p class="muted-label" style="margin:0;">支持 ≤ 2 MB 的 .xlsx / .csv，导入前可弹窗核对对齐</p>
+            <p style="margin:0 0 4px;font-size:13.5px;font-weight:500;">{{ wb.l('拖放文件到此区域，或点击选择导出表格', 'Drop file here or select a metrics spreadsheet') }}</p>
+            <p class="muted-label" style="margin:0;">{{ wb.l('支持 ≤ 2 MB 的 .xlsx / .csv，导入前可弹窗核对对齐', 'Supports .xlsx / .csv up to 2 MB with 1-to-1 preview alignment') }}</p>
           </div>
           <n-button id="xhs-import-file-btn" type="primary" secondary size="small" :disabled="wb.busy.value || previewLoading" @click="triggerMetricsFile">
-            {{ previewLoading ? '正在解析…' : '上传导出文件 (.xlsx / .csv)' }}
+            {{ previewLoading ? wb.l('正在解析…', 'Parsing…') : wb.l('上传导出文件 (.xlsx / .csv)', 'Upload (.xlsx / .csv)') }}
           </n-button>
         </div>
       </div>
@@ -91,8 +91,8 @@
     <!-- 3. 全漏斗表现明细与统计提示 -->
     <div class="ios-card report-card-guard">
       <div class="ios-header-row" style="margin-bottom:8px;">
-        <h2 style="font-size:15.5px;font-weight:600;margin:0;">内容表现明细</h2>
-        <span class="muted-label">已录入 {{ rep ? formatNumber(rep.measuredCount) : 0 }} / {{ rep ? formatNumber(rep.publishedCount) : 0 }} 篇</span>
+        <h2 style="font-size:15.5px;font-weight:600;margin:0;">{{ wb.l('内容表现明细', 'Post Performance') }}</h2>
+        <span class="muted-label">{{ wb.l(`已录入 ${rep ? formatNumber(rep.measuredCount) : 0} / ${rep ? formatNumber(rep.publishedCount) : 0} 篇`, `${rep ? formatNumber(rep.measuredCount) : 0} / ${rep ? formatNumber(rep.publishedCount) : 0} measured`) }}</span>
       </div>
 
       <div v-if="rep?.best" id="best-item" class="ios-inset-panel" style="gap:4px;margin-bottom:10px;">
@@ -110,17 +110,17 @@
         <table class="ios-table funnel-table">
           <thead>
             <tr>
-              <th scope="col">内容（点击查看原稿）</th>
-              <th scope="col">体裁/来源</th>
-              <th scope="col">曝光</th>
-              <th scope="col">浏览</th>
-              <th scope="col">封面点击率</th>
-              <th scope="col">点赞</th>
-              <th scope="col">评论</th>
-              <th scope="col">收藏</th>
-              <th scope="col">涨粉/分享</th>
-              <th scope="col">时长</th>
-              <th scope="col">互动率</th>
+              <th scope="col">{{ wb.l('内容（点击查看原稿）', 'Post (Click to View)') }}</th>
+              <th scope="col">{{ wb.l('体裁/来源', 'Source') }}</th>
+              <th scope="col">{{ wb.l('曝光', 'Impr.') }}</th>
+              <th scope="col">{{ wb.l('浏览', 'Views') }}</th>
+              <th scope="col">{{ wb.l('封面点击率', 'CTR') }}</th>
+              <th scope="col">{{ wb.l('点赞', 'Likes') }}</th>
+              <th scope="col">{{ wb.l('评论', 'Cmts') }}</th>
+              <th scope="col">{{ wb.l('收藏', 'Saves') }}</th>
+              <th scope="col">{{ wb.l('涨粉/分享', 'Foll./Shr.') }}</th>
+              <th scope="col">{{ wb.l('时长', 'Time') }}</th>
+              <th scope="col">{{ wb.l('互动率', 'Eng.') }}</th>
             </tr>
           </thead>
           <tbody id="report-rows">

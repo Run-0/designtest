@@ -10,7 +10,7 @@
           :disabled="wb.busy.value"
           @click="wb.studioTab.value = 'write'"
         >
-          编辑正文
+          {{ wb.l('编辑正文', 'Write & Edit') }}
         </button>
         <button
           v-if="!isPublished"
@@ -21,25 +21,36 @@
           :disabled="wb.busy.value"
           @click="wb.studioTab.value = 'check'"
         >
-          确认并送入待发布
+          {{ wb.l('确认并送入待发布', 'Check & Approve') }}
         </button>
       </div>
-      <span id="save-indicator" class="muted-label" role="status">{{ saveLabel }}</span>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <n-button
+          v-if="wb.studioTab.value === 'write' && hasCitationAside && asideCollapsed"
+          id="expand-citations-btn"
+          secondary
+          size="small"
+          @click="asideCollapsed = false"
+        >
+          {{ wb.l(`展开引用依据 (${citations.length || retrievedChunks.length})`, `Show Citations (${citations.length || retrievedChunks.length})`) }}
+        </n-button>
+        <span id="save-indicator" class="muted-label" role="status">{{ saveLabel }}</span>
+      </div>
     </div>
 
     <div class="ios-card">
-      <h1 id="studio-title" class="sr-only" tabindex="-1">创作空间</h1>
+      <h1 id="studio-title" class="sr-only" tabindex="-1">{{ wb.l('创作空间', 'Writing Studio') }}</h1>
 
       <div v-show="!item" id="editor-empty" style="padding:36px 16px;text-align:center;">
-        <n-empty :description="resumeItem ? '创作空间已腾空（另有未完成选题可随时继续）' : '当前没有正在写作的草稿'">
+        <n-empty :description="resumeItem ? wb.l('创作空间已腾空（另有未完成选题可随时继续）', 'Studio cleared (unfinished drafts available)') : wb.l('当前没有正在写作的草稿', 'No active draft selected')">
           <template #extra>
             <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
               <n-button v-if="resumeItem" id="resume-draft-btn" size="small" type="primary" secondary @click="wb.openItem(resumeItem.id)">
-                继续写「{{ shortTitle(resumeItem.title) }}」
+                {{ wb.l(`继续写「${shortTitle(resumeItem.title)}」`, `Resume "${shortTitle(resumeItem.title)}"`) }}
               </n-button>
-              <n-button size="small" secondary @click="wb.navigate('planning')">去挑选选题</n-button>
+              <n-button size="small" secondary @click="wb.navigate('planning')">{{ wb.l('去挑选选题', 'Pick a Topic') }}</n-button>
               <n-button v-if="approvedCount > 0" id="empty-go-publish-btn" size="small" quaternary @click="wb.navigate('publish')">
-                查看待发布队列 ({{ approvedCount }})
+                {{ wb.l(`查看待发布队列 (${approvedCount})`, `Ready Queue (${approvedCount})`) }}
               </n-button>
             </div>
           </template>
@@ -65,7 +76,7 @@
         </div>
 
         <!-- 页签 1：编辑正文 -->
-        <div v-show="wb.studioTab.value === 'write'" id="studio-tab-write" class="studio-write-grid" :class="{ 'has-aside': Boolean(item?.ai) }">
+        <div v-show="wb.studioTab.value === 'write'" id="studio-tab-write" class="studio-write-grid" :class="{ 'has-aside': hasCitationAside && !asideCollapsed }">
           <form id="editor-form" class="editor-canvas" :class="{ 'is-streaming': isStreamingDraft }" @submit.prevent="saveManualDraft">
             <label class="sr-only" for="editor-title">内容标题</label>
             <input
@@ -75,12 +86,12 @@
               class="editor-title-input"
               required
               maxlength="200"
-              placeholder="输入文章标题"
+              :placeholder="wb.l('输入文章标题', 'Enter article title')"
               :readonly="isPublished || isStreamingDraft"
               :disabled="wb.busy.value"
             />
 
-            <label class="sr-only" for="editor-body">正文草稿</label>
+            <label class="sr-only" for="editor-body">{{ wb.l('正文草稿', 'Draft body') }}</label>
             <textarea
               id="editor-body"
               ref="editorBodyRef"
@@ -90,18 +101,21 @@
               required
               rows="16"
               maxlength="20000"
-              :placeholder="item?.externalRecord ? '该记录由外部数据表导入。' : '在此编写正文，或点击下方「AI 资料起草」…'"
+              :placeholder="item?.externalRecord ? wb.l('该记录由外部数据表导入。', 'Imported from platform metrics file.') : wb.l('在此编写正文，或点击下方「AI 资料起草」…', 'Write your draft here, or click AI Draft below…')"
               :readonly="isPublished || isStreamingDraft"
               :disabled="wb.busy.value"
+              @select="captureBodySelection"
+              @mouseup="captureBodySelection"
+              @keyup="captureBodySelection"
             ></textarea>
 
             <p v-if="editorError" id="editor-error" class="form-error" role="alert">{{ editorError }}</p>
 
             <div class="editor-bar">
-              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+              <div class="editor-bar-left">
                 <template v-if="!isPublished">
                   <n-button id="save-draft" attr-type="submit" type="primary" size="small" :disabled="wb.busy.value || isStreamingDraft || !wb.editorDirty.value">
-                    保存修改
+                    {{ wb.l('保存修改', 'Save') }}
                   </n-button>
                   <ModelSelector id="studio-model-selector" :wb="wb" />
                   <n-button
@@ -113,7 +127,7 @@
                     :disabled="wb.busy.value || wb.aiTask.active || !aiCanClick"
                     @click="runAiDraft"
                   >
-                    {{ isAiDrafting ? `起草中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 资料起草' }}
+                    {{ isAiDrafting ? wb.l(`起草中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})`, `Drafting (${wb.formatElapsed(wb.aiTask.elapsedSec)})`) : wb.l('AI 资料起草', 'AI Draft') }}
                   </n-button>
                   <n-button
                     v-else
@@ -123,28 +137,28 @@
                     :type="refineOpen ? 'primary' : 'default'"
                     :loading="isAiRefining"
                     :disabled="wb.busy.value || (wb.aiTask.active && !isAiRefining)"
-                    @click="refineOpen = !refineOpen"
+                    @click="toggleRefinePanel"
                   >
-                    {{ isAiRefining ? `微调中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 局部微调' }}
+                    {{ isAiRefining ? wb.l(`微调中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})`, `Refining (${wb.formatElapsed(wb.aiTask.elapsedSec)})`) : wb.l('AI 局部微调', 'AI Refine') }}
                   </n-button>
                   <n-button id="copy-draft-btn" secondary size="small" :disabled="wb.busy.value || isStreamingDraft" @click="copyBody">
-                    复制正文
+                    {{ wb.l('复制正文', 'Copy') }}
                   </n-button>
                 </template>
                 <template v-else>
                   <n-button id="copy-draft-btn" secondary size="small" :disabled="wb.busy.value" @click="copyBody">
-                    复制正文
+                    {{ wb.l('复制正文', 'Copy') }}
                   </n-button>
                   <n-button id="export-draft" quaternary size="small" :disabled="wb.busy.value || !hasBody" @click="exportTxt">
-                    导出 TXT
+                    {{ wb.l('导出 TXT', 'Export TXT') }}
                   </n-button>
                   <n-button v-if="itemVersions.length > 0" id="open-versions-btn" quaternary size="small" :disabled="wb.busy.value" @click="versionsModalOpen = true">
-                    历史版本 ({{ itemVersions.length }})
+                    {{ wb.l(`历史版本 (${itemVersions.length})`, `History (${itemVersions.length})`) }}
                   </n-button>
                 </template>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
-                <span id="body-count" class="muted-label">{{ bodyLen }} 字</span>
+              <div class="editor-bar-right">
+                <span id="body-count" class="muted-label">{{ bodyLen }} {{ wb.l('字', 'chars') }}</span>
                 <n-dropdown
                   v-if="!isPublished"
                   trigger="click"
@@ -154,39 +168,64 @@
                   @select="handleMoreMenuSelect"
                 >
                   <n-button id="studio-more-btn" quaternary size="small" :disabled="wb.busy.value || isStreamingDraft">
-                    更多 ⋯
+                    {{ wb.l('更多 ⋯', 'More ⋯') }}
                   </n-button>
                 </n-dropdown>
               </div>
             </div>
 
-            <div v-if="refineSummary" id="ai-refine-summary" class="refine-summary-banner" role="status">
-              <span>已按指令完成微调：{{ refineSummary }}（改前内容可在「更多 → 历史版本」找回）</span>
-              <n-button quaternary size="tiny" @click="refineSummary = ''">知道了</n-button>
+            <div v-if="refineSummary" id="ai-refine-summary" class="refine-result-strip" role="status">
+              <span class="refine-result-text">{{ refineSummary }}</span>
+              <div class="refine-result-actions">
+                <n-button
+                  v-if="lastRefineVersionId"
+                  id="undo-ai-refine-btn"
+                  quaternary
+                  size="tiny"
+                  type="primary"
+                  :disabled="wb.busy.value || isStreamingDraft"
+                  @click="undoLastRefine"
+                >
+                  {{ wb.l('撤回', 'Undo') }}
+                </n-button>
+                <button type="button" class="refine-strip-close" :aria-label="wb.l('关闭提示', 'Dismiss')" @click="dismissRefineSummary">×</button>
+              </div>
             </div>
 
-            <div v-if="!isPublished && hasBody && refineOpen" id="ai-refine-panel" class="ios-inset-panel refine-panel">
-              <div class="refine-input-row">
-                <n-input
-                  id="ai-refine-instruction"
-                  v-model:value="refineInstruction"
-                  size="small"
-                  maxlength="300"
-                  placeholder="输入修改指令，如：优化开头或精简段落"
-                  :disabled="wb.busy.value || wb.aiTask.active"
-                  @keydown.enter.prevent="runAiRefine"
-                />
-                <n-button
-                  id="run-ai-refine-btn"
-                  type="primary"
-                  size="small"
-                  :loading="isAiRefining"
-                  :disabled="wb.busy.value || wb.aiTask.active || !aiCanClick || !refineInstruction.trim()"
-                  @click="runAiRefine"
-                >
-                  按指令微调
-                </n-button>
-              </div>
+            <div v-if="!isPublished && hasBody && refineOpen" id="ai-refine-panel" class="refine-command-bar">
+              <span v-if="selectedRange" id="refine-selection-chip" class="refine-scope-chip" :title="selectedRange.text">
+                <span>{{ wb.l(`已选 ${selectedRange.text.length} 字`, `${selectedRange.text.length} chars`) }}</span>
+                <button
+                  type="button"
+                  class="refine-chip-clear"
+                  :aria-label="wb.l('取消选中改为微调全文', 'Switch to full draft')"
+                  @click="selectedRange = null"
+                >×</button>
+              </span>
+              <input
+                id="ai-refine-instruction"
+                ref="refineInputRef"
+                v-model="refineInstruction"
+                type="text"
+                class="refine-command-input"
+                maxlength="300"
+                :placeholder="selectedRange
+                  ? wb.l('只改选中段落，如：改得更口语 / 删掉铺垫 / 换个更有吸引力的说法', 'Edit selection, e.g. more conversational or concise')
+                  : wb.l('告诉 AI 怎么改（划选正文可只改局部），如：开头换痛点设问 / 精简到200字', 'Tell AI how to edit (highlight text to edit a passage)')"
+                :disabled="wb.busy.value || wb.aiTask.active"
+                @keydown.enter.prevent="runAiRefine"
+                @keydown.esc="refineOpen = false"
+              />
+              <n-button
+                id="run-ai-refine-btn"
+                type="primary"
+                size="small"
+                :loading="isAiRefining"
+                :disabled="wb.busy.value || wb.aiTask.active || !aiCanClick || !refineInstruction.trim()"
+                @click="runAiRefine"
+              >
+                {{ selectedRange ? wb.l('改选中段', 'Edit Selection') : wb.l('微调', 'Refine') }}
+              </n-button>
             </div>
 
             <div v-if="!isPublished && !aiCanClick && !(wb.aiTask.active && wb.aiTask.page === 'studio')" id="ai-draft-status-hint" class="ai-status-inline" role="status">
@@ -234,25 +273,35 @@
             />
           </form>
 
-          <section v-if="item?.ai" id="editor-ai" class="ios-inset-panel" aria-label="AI 草稿来源">
-            <template v-if="citations.length">
-              <h3 style="font-size:14px;font-weight:600;">引用依据摘录</h3>
-              <div class="citation-list">
-                <div v-for="(c, idx) in citations" :key="idx" class="citation-card">
-                  <div style="display:flex;align-items:center;gap:8px;">
-                    <n-tag size="tiny" round type="info" :bordered="false">依据 {{ c.ref }}</n-tag>
-                    <strong>{{ c.sourceTitle || '参考资料' }}</strong>
-                  </div>
-                  <p class="citation-quote">“{{ c.quote }}”</p>
+          <section v-if="hasCitationAside && !asideCollapsed" id="editor-ai" class="ios-inset-panel" :aria-label="wb.l('引用依据摘录', 'Citations')">
+            <div class="citation-aside-head">
+              <h3 class="citation-aside-title">
+                {{ citations.length ? wb.l(`引用依据摘录 (${citations.length})`, `Citations (${citations.length})`) : wb.l('知识切片参考', 'Matched Knowledge') }}
+              </h3>
+              <n-button
+                id="collapse-citations-btn"
+                quaternary
+                size="tiny"
+                @click="asideCollapsed = true"
+              >
+                {{ wb.l('收起', 'Hide') }}
+              </n-button>
+            </div>
+            <div v-if="citations.length" class="citation-list">
+              <div v-for="(c, idx) in citations" :key="idx" class="citation-card">
+                <div class="citation-card-head">
+                  <n-tag size="tiny" round type="info" :bordered="false">{{ wb.l(`依据 ${c.ref}`, `Ref ${c.ref}`) }}</n-tag>
+                  <strong class="citation-card-title">{{ c.sourceTitle || wb.l('参考资料', 'Source') }}</strong>
                 </div>
+                <p class="citation-quote">“{{ c.quote }}”</p>
               </div>
-            </template>
+            </div>
 
-            <details v-if="retrievedChunks.length" style="margin-top:4px;">
-              <summary style="cursor:pointer;font-size:13px;color:var(--text-secondary);">命中的知识切片（{{ retrievedChunks.length }} 个）</summary>
-              <div class="citation-list">
+            <details v-if="retrievedChunks.length" class="citation-chunks-details" :open="!citations.length">
+              <summary class="citation-chunks-summary">{{ wb.l(`命中的知识切片（${retrievedChunks.length} 个）`, `Matched chunks (${retrievedChunks.length})`) }}</summary>
+              <div class="citation-list" style="margin-top:8px;">
                 <div v-for="(chunk, idx) in retrievedChunks" :key="idx" class="citation-card">
-                  <strong style="font-size:12.5px;color:var(--text-muted);">{{ chunk.sourceTitle }}</strong>
+                  <strong class="citation-card-title" style="font-size:12.5px;color:var(--text-secondary);">{{ chunk.sourceTitle }}</strong>
                   <p class="citation-quote">{{ chunk.text }}</p>
                 </div>
               </div>
@@ -279,7 +328,9 @@
           <div class="ios-inset-panel" style="gap:10px;padding:12px 14px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
               <n-button id="review-draft" secondary size="small" :loading="wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask === 'verify'" :disabled="wb.busy.value || wb.aiTask.active || isPublished || !validText" @click="runReview">
-                {{ (wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask === 'verify') ? `核查中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : '运行发布前检查' }}
+                {{ (wb.aiTask.active && wb.aiTask.page === 'studio' && wb.aiTask.subTask === 'verify')
+                  ? wb.l(`核查中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})`, `Checking (${wb.formatElapsed(wb.aiTask.elapsedSec)})`)
+                  : wb.l('运行发布前检查', 'Run Pre-Publish Check') }}
               </n-button>
               <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
                 <input
@@ -289,7 +340,7 @@
                   class="ios-checkbox"
                   :disabled="wb.busy.value || isPublished || !validText || !aiCanClick"
                 />
-                <span style="font-size:13px;color:var(--text-secondary);">附加 AI 对照资料核查</span>
+                <span style="font-size:13px;color:var(--text-secondary);">{{ wb.l('附加 AI 对照资料核查', 'Also run AI fact-check against sources') }}</span>
               </label>
             </div>
           </div>
@@ -355,7 +406,7 @@
                 class="ios-checkbox"
                 :disabled="wb.busy.value || !reviewed || blocked || isPublished"
               />
-              <span style="font-size:14px;">我已人工核对正文与引用内容无误，允许进入待发布</span>
+              <span style="font-size:14px;">{{ wb.l('我已人工核对正文与引用内容无误，允许进入待发布', 'I have manually verified the draft and citations and approve it for publishing') }}</span>
             </label>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
               <n-button
@@ -365,10 +416,10 @@
                 size="small"
                 :disabled="wb.busy.value || isPublished || wb.editorDirty.value || !reviewed || blocked || !humanConfirmed"
               >
-                确认进入待发布
+                {{ wb.l('确认进入待发布', 'Approve for Publishing') }}
               </n-button>
               <n-button v-if="item?.status === 'approved'" id="go-publish-btn" secondary size="small" data-go="publish" @click="wb.navigate('publish')">
-                前往发布管理
+                {{ wb.l('前往发布管理', 'Go to Publishing') }}
               </n-button>
             </div>
             <p v-if="approveError" id="approve-error" class="form-error" role="alert">{{ approveError }}</p>
@@ -431,7 +482,7 @@
 
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue';
-import { NButton, NTag, NEmpty, NModal, NInput, NDropdown } from 'naive-ui';
+import { NButton, NTag, NEmpty, NModal, NDropdown } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
 import ModelSelector from '../components/ModelSelector.vue';
 import AiThinkingCard from '../components/AiThinkingCard.vue';
@@ -442,6 +493,7 @@ const props = defineProps({
 });
 
 const editorBodyRef = ref(null);
+const refineInputRef = ref(null);
 const editorError = ref('');
 const approveError = ref('');
 const aiVerifyChecked = ref(props.wb.prefs.defaultAiVerify);
@@ -450,9 +502,12 @@ const versionsModalOpen = ref(false);
 const refineOpen = ref(false);
 const refineInstruction = ref('');
 const refineSummary = ref('');
+const lastRefineVersionId = ref('');
+const selectedRange = ref(null);
 const isStreamingDraft = ref(false);
 const streamStatusText = ref('');
 const reviewDetailsOpen = ref(false);
+const asideCollapsed = ref(false);
 
 const item = computed(() => props.wb.currentItem.value);
 const isPublished = computed(() => item.value?.status === 'published');
@@ -553,6 +608,7 @@ const approveHint = computed(() => {
 
 const citations = computed(() => Array.isArray(item.value?.ai?.citations) ? item.value.ai.citations : []);
 const retrievedChunks = computed(() => Array.isArray(item.value?.ai?.retrievedChunks) ? item.value.ai.retrievedChunks : []);
+const hasCitationAside = computed(() => Boolean(item.value?.ai) && (citations.value.length > 0 || retrievedChunks.value.length > 0));
 
 const linkedSources = computed(() => {
   const sids = Array.isArray(item.value?.sourceIds) ? item.value.sourceIds : [];
@@ -569,8 +625,48 @@ watch(() => item.value?.id, () => {
   refineOpen.value = false;
   refineInstruction.value = '';
   refineSummary.value = '';
+  lastRefineVersionId.value = '';
+  selectedRange.value = null;
   reviewDetailsOpen.value = false;
 });
+
+watch(() => props.wb.editorBody.value, () => {
+  if (!isStreamingDraft.value && selectedRange.value) {
+    const curText = props.wb.editorBody.value || '';
+    const { start, end, text } = selectedRange.value;
+    if (curText.slice(start, end) !== text) {
+      selectedRange.value = null;
+    }
+  }
+});
+
+function captureBodySelection() {
+  if (isPublished.value || isStreamingDraft.value) return;
+  const el = editorBodyRef.value;
+  if (!el) return;
+  const start = el.selectionStart;
+  const end = el.selectionEnd;
+  if (typeof start === 'number' && typeof end === 'number' && end > start) {
+    const text = el.value.slice(start, end);
+    if (text.trim().length >= 2) {
+      selectedRange.value = { start, end, text };
+      return;
+    }
+  }
+  selectedRange.value = null;
+}
+
+function toggleRefinePanel() {
+  refineOpen.value = !refineOpen.value;
+  if (refineOpen.value) {
+    nextTick(() => refineInputRef.value?.focus());
+  }
+}
+
+function dismissRefineSummary() {
+  refineSummary.value = '';
+  lastRefineVersionId.value = '';
+}
 
 watch(
   [() => props.wb.pendingRefineInstruction.value, () => item.value?.id, () => hasBody.value],
@@ -686,6 +782,7 @@ async function runAiRefine() {
     editorError.value = '请先输入一句修改要求。';
     return;
   }
+  const activeSelection = selectedRange.value ? { ...selectedRange.value } : null;
   editorError.value = '';
   try {
     const latest = await props.wb.loadConnectionStatus();
@@ -702,32 +799,41 @@ async function runAiRefine() {
     await props.wb.runAiTask({
       page: 'studio',
       subTask: 'refine',
-      label: 'AI 局部微调',
-      steps: ['读取当前正文与资料依据', '流式改写正文', '校验并自动保留旧版'],
+      label: activeSelection ? 'AI 局部改写' : 'AI 局部微调',
+      steps: activeSelection
+        ? ['锁定选中片段与上下文', '流式改写选中内容', '无损替换并保留旧版']
+        : ['读取修改指令与正文', '流式改写正文', '校验并保留旧版'],
       errorRef: editorError,
       task: async () => {
         const prevTitle = props.wb.editorTitle.value;
         const prevBody = props.wb.editorBody.value;
         isStreamingDraft.value = true;
-        streamStatusText.value = '正在按指令微调正文…';
+        streamStatusText.value = activeSelection ? '正在精准改写选中片段…' : '正在按指令改写正文…';
         try {
+          const reqBody = {
+            instruction,
+            expectedRevision: latestCur.revision,
+            ...(activeSelection ? { selection: activeSelection } : {}),
+          };
           const res = await props.wb.requestSse(`/api/items/${encodeURIComponent(latestCur.id)}/ai-refine`, {
-            body: { instruction, expectedRevision: latestCur.revision },
+            body: reqBody,
             onStatus: msg => { streamStatusText.value = msg; },
             onDelta: delta => {
-              streamStatusText.value = '正在流式改写正文…';
+              streamStatusText.value = activeSelection ? '正在流式替换选中片段…' : '正在流式改写正文…';
               if (typeof delta?.title === 'string' && delta.title) props.wb.editorTitle.value = delta.title;
               if (typeof delta?.body === 'string') {
                 props.wb.editorBody.value = delta.body;
-                scrollEditorToBottom();
+                if (!activeSelection) scrollEditorToBottom();
               }
             },
           });
           props.wb.applyServerState(res.state, { editorRefresh: true });
-          refineSummary.value = typeof res?.changeSummary === 'string' ? res.changeSummary : '已按指令完成局部微调。';
+          const updatedCur = props.wb.currentItem.value;
+          refineSummary.value = typeof res?.changeSummary === 'string' ? res.changeSummary : '已按指令完成微调。';
+          lastRefineVersionId.value = res?.undoVersionId || updatedCur?.versions?.[0]?.id || '';
           refineInstruction.value = '';
-          refineOpen.value = false;
-          props.wb.showToast('AI 局部微调已完成，改前版本已自动存档');
+          selectedRange.value = null;
+          props.wb.showToast(activeSelection ? '已完成选中片段改写' : '已完成 AI 微调');
         } catch (err) {
           props.wb.editorTitle.value = prevTitle;
           props.wb.editorBody.value = prevBody;
@@ -743,6 +849,24 @@ async function runAiRefine() {
     editorError.value = message;
     props.wb.showToast(message, true);
   }
+}
+
+async function undoLastRefine() {
+  const cur = item.value;
+  const verId = lastRefineVersionId.value;
+  if (!cur || !verId || props.wb.busy.value || props.wb.aiTask.active || cur.status === 'published') return;
+  await props.wb.runAction(editorError, async () => {
+    await props.wb.writeState(
+      `/api/items/${encodeURIComponent(cur.id)}/restore-version`,
+      'POST',
+      { versionId: verId, expectedRevision: cur.revision },
+      { editorRefresh: true },
+    );
+    refineSummary.value = '';
+    lastRefineVersionId.value = '';
+    selectedRange.value = null;
+    props.wb.showToast('已撤回本次微调');
+  });
 }
 
 async function restoreVersion(version) {
@@ -928,28 +1052,46 @@ function submitApprove() {
 <style scoped>
 .ios-segmented {
   display: inline-flex;
-  gap: 22px;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 4px;
   border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
 }
 
 .ios-seg-btn {
+  position: relative;
   border: none;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
   background: transparent;
-  padding: 8px 2px;
-  border-radius: 0;
+  padding: 7px 12px 9px;
+  border-radius: 10px;
   font-size: 14px;
   font-weight: 500;
   color: var(--text-faint);
   cursor: pointer;
-  transition: all 0.18s cubic-bezier(0.25, 0.1, 0.25, 1);
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+.ios-seg-btn:hover {
+  background: var(--bg-hover-subtle);
+  color: var(--text-secondary);
 }
 
 .ios-seg-btn.active {
-  border-bottom-color: var(--accent);
   color: var(--text-primary);
   font-weight: 600;
+}
+
+.ios-seg-btn.active::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 1px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--accent);
+  pointer-events: none;
 }
 
 .ios-checkbox {
@@ -973,35 +1115,132 @@ function submitApprove() {
   font-size: 12.5px;
 }
 
-.refine-summary-banner {
+.editor-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.editor-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.refine-result-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: 10px;
+  padding: 6px 10px 6px 12px;
   border-radius: 10px;
-  background: var(--ok-bg);
-  border: 1px solid var(--ok-border);
-  color: var(--ok-text);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
   font-size: 12.5px;
   line-height: 1.5;
 }
 
-.refine-panel {
+.refine-result-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.refine-result-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.refine-strip-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.refine-strip-close:hover {
+  background: var(--bg-hover-subtle);
+  color: var(--text-primary);
+}
+
+.refine-command-bar {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 5px 6px 5px 12px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.refine-command-bar:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.refine-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.refine-chip-clear {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.8;
+}
+
+.refine-chip-clear:hover {
+  opacity: 1;
+}
+
+.refine-command-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.5;
+  padding: 4px 0;
+}
+
+.refine-command-input::placeholder {
+  color: var(--text-faint);
 }
 
 .editor-canvas.is-streaming .editor-body-textarea {
   background: var(--accent-soft);
-}
-
-.refine-input-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .versions-modal-card {

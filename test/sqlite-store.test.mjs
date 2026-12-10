@@ -149,7 +149,11 @@ test('SqliteStore：突破 100/500 条原型上限并受数据库外键 RESTRICT
   const dbFile = join(dir, 'scale.db');
   const store = createSqliteStore({ dbFile });
   let state = store.load();
-  state = mutate(state, 'POST', '/api/profile', { weeklyHours: 40 }, store.limits);
+  state = mutate(state, 'POST', '/api/profile', {
+    weeklyHours: 40,
+    platform: 'YouTube',
+    writingRules: '固定三段结构，控制在 300 字内',
+  }, store.limits);
   for (let i = 0; i < 105; i += 1) {
     state = mutate(state, 'POST', '/api/sources', { title: `扩展资料 ${i}`, content: `正文 ${i}` }, store.limits);
   }
@@ -169,6 +173,8 @@ test('SqliteStore：突破 100/500 条原型上限并受数据库外键 RESTRICT
 
   const reopened = createSqliteStore({ dbFile });
   const reloaded = reopened.load();
+  assert.equal(reloaded.profile.platform, 'YouTube');
+  assert.equal(reloaded.profile.writingRules, '固定三段结构，控制在 300 字内');
   assert.equal(reloaded.sources.length, 106);
   assert.equal(reloaded.items.length, 505);
   assert.throws(() => mutate(reloaded, 'DELETE', `/api/sources/${boundId}`, {}, reopened.limits), /已被内容引用/);

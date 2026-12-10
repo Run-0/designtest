@@ -54,6 +54,7 @@ export function createAiClient({
   let singleActiveProviderId = 'DeepSeek';
   let singleActiveModel = MODEL;
   const singleProviderMap = buildSeedProviderMap({ excludeLocalOnly: !allowLocalHttp });
+  const singleDeletedPresets = new Set();
 
   // 多租户按 userId 分离的并发锁集合及进行中元数据
   const activeUsers = new Set();
@@ -67,9 +68,18 @@ export function createAiClient({
           throw new Error();
         }
         multiStoreLoaded = true;
+        if (Array.isArray(parsed.deletedPresets)) {
+          for (const hiddenId of parsed.deletedPresets) {
+            if (typeof hiddenId === 'string' && hiddenId.trim()) {
+              singleDeletedPresets.add(hiddenId.trim());
+              singleProviderMap.delete(hiddenId.trim());
+            }
+          }
+        }
         for (const item of parsed.providers) {
           if (!item || typeof item.id !== 'string' || !item.id.trim()) throw new Error();
           if (item.encryptedKey !== null && item.encryptedKey !== undefined && typeof item.encryptedKey !== 'string') throw new Error();
+          if (singleDeletedPresets.has(item.id)) continue;
           const existing = singleProviderMap.get(item.id);
           const normalizedModels = Array.isArray(item.models)
             ? [...new Set(item.models.filter(m => typeof m === 'string' && m.trim()).map(m => m.trim()))]
@@ -90,6 +100,8 @@ export function createAiClient({
         }
         if (typeof parsed.activeProviderId === 'string' && singleProviderMap.has(parsed.activeProviderId)) {
           singleActiveProviderId = parsed.activeProviderId;
+        } else if (!singleProviderMap.has(singleActiveProviderId)) {
+          singleActiveProviderId = singleProviderMap.keys().next().value || 'DeepSeek';
         }
         if (typeof parsed.activeModel === 'string' && parsed.activeModel.trim()) {
           singleActiveModel = parsed.activeModel.trim();
@@ -120,7 +132,7 @@ export function createAiClient({
           });
         }
         const target = singleProviderMap.get(legId);
-        if (target && !target.encryptedKey) {
+        if (target && !target.encryptedKey && !singleDeletedPresets.has(legId)) {
           legacyProviderId = legId;
           target.encryptedKey = saved.encryptedKey;
           target.keyHint = typeof saved.keyHint === 'string' ? saved.keyHint : '';
@@ -152,13 +164,19 @@ export function createAiClient({
     if (!isDbMultiTenant) {
       return {
         providerMap: singleProviderMap,
+        deletedPresets: new Set(singleDeletedPresets),
         activeProviderId: singleActiveProviderId,
         activeModel: singleActiveModel,
       };
     }
     const dbState = providerStore.getUserProvidersState(userId);
+    const deletedPresets = new Set(Array.isArray(dbState.deletedPresets) ? dbState.deletedPresets.filter(x => typeof x === 'string') : []);
     const providerMap = buildSeedProviderMap({ excludeLocalOnly: !allowLocalHttp });
+    for (const hiddenId of deletedPresets) {
+      providerMap.delete(hiddenId);
+    }
     for (const row of dbState.providers) {
+      if (deletedPresets.has(row.id)) continue;
       const existing = providerMap.get(row.id);
       if (!allowLocalHttp && row.noKeyNeeded) continue;
       providerMap.set(row.id, {
@@ -175,11 +193,12 @@ export function createAiClient({
         selectedModels: Array.isArray(row.selectedModels) ? normalizeModelsList(row.selectedModels) : null,
       });
     }
+    const fallbackId = providerMap.keys().next().value || 'DeepSeek';
     const activeProviderId = dbState.activeProviderId && providerMap.has(dbState.activeProviderId)
       ? dbState.activeProviderId
-      : 'DeepSeek';
+      : fallbackId;
     const activeModel = dbState.activeModel || MODEL;
-    return { providerMap, activeProviderId, activeModel };
+    return { providerMap, deletedPresets, activeProviderId, activeModel };
   }
 
   const isEntryReady = entry => {
@@ -209,6 +228,7 @@ export function createAiClient({
       schemaVersion: 1,
       activeProviderId: singleActiveProviderId,
       activeModel: singleActiveModel,
+      deletedPresets: [...singleDeletedPresets],
       providers: serializedProviders,
     });
   }
@@ -315,11 +335,22 @@ export function createAiClient({
     return status(userId);
   }
 
+  function publicDeletedPresets(deletedSet) {
+    const out = [];
+    for (const id of deletedSet || []) {
+      const conf = PROVIDERS[id];
+      if (!conf || id === 'Custom') continue;
+      if (!allowLocalHttp && conf.noKeyNeeded) continue;
+      out.push({ id, name: conf.name, baseUrl: conf.baseUrl, keyLink: conf.keyLink || '' });
+    }
+    return out;
+  }
+
   function status(userId = 1) {
     const nowMs = clock();
     const usageSummary = safeUsageSummary(nowMs, userId);
-    const { providerMap, activeProviderId, activeModel } = loadUserBundle(userId);
-    const activeEntry = providerMap.get(activeProviderId) || providerMap.get('DeepSeek');
+    const { providerMap, deletedPresets, activeProviderId, activeModel } = loadUserBundle(userId);
+    const activeEntry = providerMap.get(activeProviderId) || providerMap.values().next().value || null;
     const readyList = [...providerMap.values()].filter(isEntryReady);
     const hasConfiguration = isEntryReady(activeEntry) || readyList.length > 0;
     const displayEntry = isEntryReady(activeEntry) ? activeEntry : (readyList[0] || activeEntry);
@@ -336,6 +367,7 @@ export function createAiClient({
       baseUrl: displayEntry?.baseUrl || API,
       lastVerifiedAt: displayEntry?.verifiedAt || null,
       providers: publicProviders(providerMap),
+      deletedPresets: publicDeletedPresets(deletedPresets),
       usageSummary,
       availability: describeAiAvailability({
         configured: hasConfiguration,
@@ -603,11 +635,15 @@ export function createAiClient({
         // 首次同步尚未手动筛选时，如存在 asr/tts 等非对话模型则默认自动排除，仅保留对话模型。
         entry.selectedModels = filterDefaultChatModels(entry.models);
       }
+    } else if (explicitModels !== undefined && Array.isArray(entry.selectedModels)) {
+      entry.selectedModels = entry.selectedModels.filter(m => entry.models.includes(m));
     }
 
     const visibleForEntry = resolveVisibleModels(entry);
     bundle.providerMap.set(entry.id, entry);
-    const curActive = bundle.providerMap.get(bundle.activeProviderId) || bundle.providerMap.get('DeepSeek');
+    bundle.deletedPresets?.delete(entry.id);
+    if (!isDbMultiTenant) singleDeletedPresets.delete(entry.id);
+    const curActive = bundle.providerMap.get(bundle.activeProviderId) || bundle.providerMap.values().next().value;
     let nextActiveProviderId = bundle.activeProviderId;
     let nextActiveModel = bundle.activeModel;
     if (!isEntryReady(curActive) || input.activate === true) {
@@ -615,6 +651,8 @@ export function createAiClient({
       nextActiveModel = visibleForEntry[0] || entry.models[0] || PROVIDERS[entry.id]?.defaultModel || 'default';
     } else if (bundle.activeProviderId === entry.id && visibleForEntry.length && !visibleForEntry.includes(bundle.activeModel)) {
       nextActiveModel = visibleForEntry[0];
+    } else if (bundle.activeProviderId === entry.id && !entry.models.includes(bundle.activeModel) && entry.models.length) {
+      nextActiveModel = entry.models[0];
     }
 
     if (isDbMultiTenant) {
@@ -622,6 +660,7 @@ export function createAiClient({
         activeProviderId: nextActiveProviderId,
         activeModel: nextActiveModel,
         entry,
+        deletedPresets: [...(bundle.deletedPresets || [])],
       });
     } else {
       singleActiveProviderId = nextActiveProviderId;
@@ -672,19 +711,64 @@ export function createAiClient({
 
   function clearProviderOrDelete({ id, action = 'clearKey' } = {}, userId = 1) {
     const bundle = loadUserBundle(userId);
+    if (action === 'restore') {
+      const conf = PROVIDERS[id];
+      if (!conf || id === 'Custom' || (!allowLocalHttp && conf.noKeyNeeded)) {
+        throw new InputError('所选预设供应商不存在或当前模式不可用。');
+      }
+      bundle.deletedPresets.delete(id);
+      if (!isDbMultiTenant) {
+        singleDeletedPresets.delete(id);
+        if (!singleProviderMap.has(id)) {
+          singleProviderMap.set(id, {
+            id,
+            name: conf.name,
+            custom: false,
+            noKeyNeeded: Boolean(conf.noKeyNeeded),
+            baseUrl: conf.baseUrl,
+            keyLink: conf.keyLink || '',
+            encryptedKey: null,
+            keyHint: '',
+            verifiedAt: null,
+            models: [...(conf.seedModels || [])],
+            selectedModels: null,
+          });
+        }
+        persistSingleProviders();
+      } else {
+        // 恢复为空渠道（无任何旧 API Key，需重新填写密钥）
+        providerStore.setUserDeletedPresets(userId, [...bundle.deletedPresets]);
+      }
+      return status(userId);
+    }
+
     const entry = bundle.providerMap.get(id);
     if (!entry) throw new InputError('所选供应商渠道不存在。');
     if (action === 'delete') {
-      if (!entry.custom) throw new InputError('内置供应商不可删除，仅可清除密钥。');
+      if (bundle.providerMap.size <= 1) {
+        throw new InputError('至少保留 1 个供应商渠道。');
+      }
+      entry.encryptedKey = null;
+      entry.keyHint = '';
+      entry.verifiedAt = null;
       bundle.providerMap.delete(id);
-      if (!isDbMultiTenant) keyCaches.delete(id);
+      if (Object.hasOwn(PROVIDERS, id) && id !== 'Custom') {
+        bundle.deletedPresets.add(id);
+        if (!isDbMultiTenant) singleDeletedPresets.add(id);
+      }
+      if (!isDbMultiTenant) {
+        keyCaches.delete(id);
+        if ((id === 'DeepSeek' || id === legacyProviderId) && keyFile && existsSync(keyFile)) {
+          try { unlinkSync(keyFile); } catch { /* ignore */ }
+        }
+      }
     } else {
       entry.encryptedKey = null;
       entry.keyHint = '';
       entry.verifiedAt = null;
       if (!isDbMultiTenant) {
         keyCaches.delete(id);
-        if (id === 'DeepSeek' && keyFile && existsSync(keyFile)) {
+        if ((id === 'DeepSeek' || id === legacyProviderId) && keyFile && existsSync(keyFile)) {
           try { unlinkSync(keyFile); } catch { /* ignore */ }
         }
       }
@@ -698,8 +782,9 @@ export function createAiClient({
         const nextReadyVisible = resolveVisibleModels(nextReady);
         nextActiveModel = nextReadyVisible[0] || nextReady.models[0] || PROVIDERS[nextReady.id]?.defaultModel || 'default';
       } else {
-        nextActiveProviderId = 'DeepSeek';
-        nextActiveModel = MODEL;
+        const firstLeft = bundle.providerMap.values().next().value;
+        nextActiveProviderId = firstLeft?.id || 'DeepSeek';
+        nextActiveModel = firstLeft?.models?.[0] || MODEL;
       }
     }
 
@@ -709,12 +794,14 @@ export function createAiClient({
           id,
           activeProviderId: nextActiveProviderId,
           activeModel: nextActiveModel,
+          deletedPresets: [...bundle.deletedPresets],
         });
       } else {
         providerStore.saveUserProviderStateTx(userId, {
           activeProviderId: nextActiveProviderId,
           activeModel: nextActiveModel,
           entry,
+          deletedPresets: [...bundle.deletedPresets],
         });
       }
     } else {
@@ -1061,225 +1148,6 @@ export function createAiClient({
     };
   }
 
-  async function chatVision(messages, options = {}, userId = 1) {
-    const MAX_VISION_IMAGE_BYTES = 1500 * 1024;
-    const MAX_VISION_PAYLOAD_BYTES = 2_200_000;
-    const bundle = loadUserBundle(userId);
-    const entry = bundle.providerMap.get(bundle.activeProviderId) || bundle.providerMap.get('DeepSeek');
-    if (!isEntryReady(entry)) throw new InputError('请先连接并验证支持看图的模型密钥。');
-    const cleanBaseUrl = normalizeProviderBaseUrl(entry.baseUrl, { allowLocalHttp });
-    const requestTime = clock();
-    const dayKey = beijingDayKey(requestTime);
-    if (!dayKey) throw new InputError('本机系统时间不可读，已暂停模型调用。');
-
-    let summary;
-    try {
-      summary = usageAdapter.getAiUsageSummary(dayKey, userId);
-    } catch {
-      throw new InputError('无法读取可靠的用量记录或防刷配置，模型调用已暂停。');
-    }
-    if (isDbMultiTenant ? activeUsers.has(userId) : busy) {
-      throw new InputError('另一个模型请求正在执行，请稍后再试。', 409);
-    }
-    if (!summary.unlimited && typeof summary.dailyLimitCny === 'number' && summary.todaySpentCny >= summary.dailyLimitCny) {
-      throw new InputError(`已达到每日防刷上限（¥${summary.dailyLimitCny.toFixed(2)}），明日北京时间 00:00 自动重置，也可在设置开启「不限制」。`);
-    }
-    if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(name => name !== 'taskLabel')) {
-      throw new InputError('识图请求超出已授权参数范围。');
-    }
-    const rawTaskLabel = options.taskLabel ?? '图片/PDF 识图';
-    if (typeof rawTaskLabel !== 'string' || rawTaskLabel.length > 40) {
-      throw new InputError('任务标签参数无效。');
-    }
-    const taskLabel = rawTaskLabel.trim() || '图片/PDF 识图';
-
-    const effectiveModel = bundle.activeModel || entry.models[0] || MODEL;
-    const isDeepSeek = entry.id === 'DeepSeek';
-    if (isDeepSeek && /^deepseek-(chat|flash|reasoner)$/i.test(effectiveModel)) {
-      throw new InputError('当前模型（DeepSeek 纯文本模型）不支持看图，请在识图区切换支持视觉的模型（如智谱 GLM-4V、通义千问 VL、硅基流动视觉模型或 Gemini）。');
-    }
-
-    if (!Array.isArray(messages) || messages.length !== 2 || messages[0]?.role !== 'system' || typeof messages[0]?.content !== 'string'
-      || messages[1]?.role !== 'user' || !Array.isArray(messages[1]?.content)) {
-      throw new InputError('识图消息结构无效。');
-    }
-    const userParts = messages[1].content;
-    const imgParts = userParts.filter(p => p?.type === 'image_url');
-    const txtParts = userParts.filter(p => p?.type === 'text');
-    if (imgParts.length !== 1 || txtParts.length !== 1 || userParts.length !== 2) {
-      throw new InputError('单次识图只允许发送 1 张图片与 1 段简短指令。');
-    }
-    if (Buffer.byteLength(messages[0].content, 'utf8') + Buffer.byteLength(String(txtParts[0].text || ''), 'utf8') > 3000) {
-      throw new InputError('识图指令文本超过上限。');
-    }
-    const dataUrl = String(imgParts[0]?.image_url?.url || '');
-    const dataMatch = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/);
-    if (!dataMatch) {
-      throw new InputError('识图仅支持 PNG、JPEG 或 WebP 格式的本地图片数据。');
-    }
-    const decodedBytes = Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64').length;
-    if (!decodedBytes || decodedBytes > MAX_VISION_IMAGE_BYTES) {
-      throw new InputError('单张识图图片不能超过 1.5 MB，请缩小分辨率或拆分页面后重试。', 413);
-    }
-
-    const isMiMo = entry.id === 'MiMo' || /(^|[^a-z])mimo([^a-z]|$)/i.test(effectiveModel);
-    const isReasoner = /reasoner|r1|qwq|^o[134]/i.test(effectiveModel);
-    const payload = {
-      model: effectiveModel,
-      messages,
-      stream: false,
-      max_tokens: MAX_OUTPUT_TOKENS,
-    };
-    if ((isDeepSeek || isMiMo) && !isReasoner) {
-      payload.thinking = { type: 'disabled' };
-    }
-    const serialized = JSON.stringify(payload);
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_VISION_PAYLOAD_BYTES) {
-      throw new InputError('识图请求总大小超出 1.5 MB 图片安全上限，已阻止发送。', 413);
-    }
-
-    if (isDbMultiTenant) activeUsers.add(userId);
-    else busy = true;
-    activeTaskStartedAt.set(userId, new Date(clock()).toISOString());
-
-    const requestId = randomUUID();
-    let recordedStart = false;
-    let lockHandle;
-    try {
-      if (!isDbMultiTenant && lockFile) {
-        try {
-          lockHandle = openSync(lockFile, 'wx', 0o600);
-          try {
-            writeSync(lockHandle, JSON.stringify({
-              pid: process.pid,
-              startedAt: activeTaskStartedAt.get(userId),
-            }));
-          } catch { /* ignore */ }
-        } catch (error) {
-          if (error.code === 'EEXIST') throw new InputError('另一个本机实例正在调用模型，或上次退出遗留了保护锁。未继续花费，请稍后或核对解除残留锁。', 409);
-          throw error;
-        }
-      }
-
-      const freshSummary = usageAdapter.getAiUsageSummary(dayKey, userId);
-      if (!freshSummary.unlimited && typeof freshSummary.dailyLimitCny === 'number' && freshSummary.todaySpentCny >= freshSummary.dailyLimitCny) {
-        throw new InputError(`已达每日防刷上限 ¥${freshSummary.dailyLimitCny.toFixed(2)}，不能继续调用。`);
-      }
-      const apiKey = decryptKeyForUser(userId, entry);
-      if (isDeepSeek) {
-        verifyAccountBalance(await readOnly('/user/balance', apiKey, cleanBaseUrl));
-      }
-
-      usageAdapter.recordAiUsageStart({
-        userId,
-        id: requestId,
-        dayKey,
-        provider: entry.id,
-        model: effectiveModel,
-        taskLabel,
-        createdAt: new Date(clock()).toISOString(),
-      });
-      recordedStart = true;
-
-      const endpoint = `${cleanBaseUrl}/chat/completions`;
-      const headers = { 'Content-Type': 'application/json' };
-      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-      const response = await fetchImpl(endpoint, {
-        method: 'POST',
-        headers,
-        body: serialized,
-        signal: AbortSignal.timeout(90000),
-        redirect: 'error',
-      });
-      if (!response.ok) {
-        const detail = await extractRemoteErrorDetail(response);
-        const suffix = detail ? ` · ${detail}` : '';
-        if (response.status === 400 || response.status === 422) {
-          throw new InputError(`当前模型（${entry.name} · ${effectiveModel}）可能不支持图片识别或参数不匹配（HTTP ${response.status}${suffix}），请核对视觉模型后重试。`);
-        }
-        throw new InputError(`识图请求未成功（HTTP ${response.status}${suffix}）。没有自动重试。`);
-      }
-
-      const result = await response.json();
-      const choice = result?.choices?.[0];
-      const textContent = typeof choice?.message?.content === 'string'
-        ? choice.message.content
-        : (Array.isArray(choice?.message?.content)
-          ? choice.message.content.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('\n')
-          : '');
-      const responseShape = {
-        finishReason: choice?.finish_reason ?? null,
-        messageFields: Object.keys(choice?.message ?? {}).filter(field => field !== 'reasoning_content'),
-        toolCalls: null,
-        contentPreview: textContent ? textContent.slice(0, 300) : null,
-      };
-      if (!choice?.message || !['stop', 'length'].includes(choice.finish_reason) || !textContent.trim()) {
-        throw new InputError('视觉模型未返回可读取的识别内容。');
-      }
-      const rawUsage = result.usage;
-      const promptTokens = Number.isSafeInteger(rawUsage?.prompt_tokens) && rawUsage.prompt_tokens >= 0
-        ? rawUsage.prompt_tokens
-        : Math.max(256, Math.ceil(decodedBytes / 512));
-      const completionTokens = Number.isSafeInteger(rawUsage?.completion_tokens) && rawUsage.completion_tokens >= 0
-        ? rawUsage.completion_tokens
-        : Math.max(1, Math.ceil(Buffer.byteLength(textContent, 'utf8') / 2));
-      const totalTokens = Number.isSafeInteger(rawUsage?.total_tokens) && rawUsage.total_tokens >= 0
-        ? rawUsage.total_tokens
-        : (promptTokens + completionTokens);
-      const estimatedCny = estimateUsageCny(entry.id, effectiveModel, { prompt_tokens: promptTokens, completion_tokens: completionTokens });
-
-      usageAdapter.recordAiUsageFinish({
-        userId,
-        id: requestId,
-        status: 'success',
-        promptTokens,
-        completionTokens,
-        totalTokens,
-        estimatedCny,
-        errorMessage: null,
-        responseShape,
-        completedAt: new Date(clock()).toISOString(),
-      });
-
-      return {
-        message: { role: 'assistant', content: textContent },
-        truncated: choice.finish_reason === 'length',
-        usage: { promptTokens, completionTokens, totalTokens, estimatedCny },
-        model: effectiveModel,
-        provider: entry.id,
-        providerName: entry.name,
-        requestId,
-      };
-    } catch (error) {
-      if (recordedStart) {
-        try {
-          usageAdapter.recordAiUsageFinish({
-            userId,
-            id: requestId,
-            status: 'failed',
-            promptTokens: 0,
-            completionTokens: 0,
-            totalTokens: 0,
-            estimatedCny: 0,
-            errorMessage: error instanceof Error ? error.message.slice(0, 300) : '识图失败',
-            responseShape: null,
-            completedAt: new Date(clock()).toISOString(),
-          });
-        } catch { /* ignore */ }
-      }
-      if (error instanceof InputError) throw error;
-      throw new InputError('识图请求超时或连接失败，没有自动重试。');
-    } finally {
-      activeTaskStartedAt.delete(userId);
-      if (isDbMultiTenant) activeUsers.delete(userId);
-      else busy = false;
-      if (lockHandle !== undefined) {
-        closeSync(lockHandle);
-        unlinkSync(lockFile);
-      }
-    }
-  }
-
   function listUsageLogs({ limit = 50, status: filterStatus = 'all' } = {}, userId = 1) {
     const nowMs = clock();
     const summary = safeUsageSummary(nowMs, userId);
@@ -1299,7 +1167,6 @@ export function createAiClient({
       clearProviderOrDelete: input => clearProviderOrDelete(input, userId),
       setActiveModel: input => setActiveModel(input, userId),
       chat: (messages, options) => chat(messages, options, userId),
-      chatVision: (messages, options) => chatVision(messages, options, userId),
       probeBalance: () => probeBalance(userId),
       clearStaleLock: () => clearStaleLock(userId),
       listUsageLogs: opts => listUsageLogs(opts, userId),
@@ -1317,7 +1184,6 @@ export function createAiClient({
     clearProviderOrDelete,
     setActiveModel,
     chat,
-    chatVision,
     probeBalance,
     clearStaleLock,
     listUsageLogs,

@@ -4,13 +4,13 @@
               <div class="ios-header-row">
                 <strong id="connection-message" style="font-size:14px;">{{ headerStatusText }}</strong>
                 <n-button id="refresh-ai-status" size="small" secondary :disabled="wb.busy.value || Boolean(wb.aiConnection.loading)" @click="refreshAllAi">
-                  刷新状态
+                  {{ wb.l('刷新状态', 'Refresh Status') }}
                 </n-button>
               </div>
               <p v-if="wb.remoteBalanceText.value" id="connection-remote-balance" class="muted-label">{{ wb.remoteBalanceText.value }}</p>
               <p id="connection-budget" class="muted-label">{{ budgetLine }}</p>
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px;padding-top:10px;border-top:1px solid var(--divider);">
-                <span style="font-size:12.5px;color:var(--text-secondary);font-weight:500;">每日防刷上限（元）</span>
+                <span style="font-size:12.5px;color:var(--text-secondary);font-weight:500;">{{ wb.l('每日防刷上限（元）', 'Daily Spend Cap (CNY)') }}</span>
                 <n-input-number
                   id="daily-limit-input"
                   v-model:value="dailyLimitInput"
@@ -18,7 +18,7 @@
                   :max="1000"
                   :step="1"
                   size="small"
-                  :placeholder="dailyUnlimited ? '不限制' : '输入上限'"
+                  :placeholder="dailyUnlimited ? wb.l('不限制', 'Unlimited') : wb.l('输入上限', 'Limit')"
                   :disabled="wb.busy.value || dailyUnlimited"
                   style="width:118px;"
                   @focus="onGuardInputFocus"
@@ -33,7 +33,7 @@
                     :disabled="wb.busy.value"
                     @update:value="onToggleUnlimited"
                   />
-                  <span>不限制</span>
+                  <span>{{ wb.l('不限制', 'Unlimited') }}</span>
                 </label>
                 <n-button
                   v-show="!dailyUnlimited"
@@ -43,7 +43,7 @@
                   :disabled="wb.busy.value"
                   @click="saveGuard()"
                 >
-                  应用
+                  {{ wb.l('应用', 'Apply') }}
                 </n-button>
               </div>
               <p v-if="guardFeedback && !guardError" id="guard-feedback" style="font-size:12px;color:var(--ok-text);margin:2px 0 0;">{{ guardFeedback }}</p>
@@ -53,7 +53,7 @@
             <form id="ai-key-form" style="display:flex;flex-direction:column;gap:14px;" @submit.prevent="submitProvider(true, false, 'save')">
               <div>
                 <div class="ios-header-row" style="margin-bottom:6px;">
-                  <label for="ai-provider-select" style="font-size:13.5px;font-weight:500;">供应商渠道</label>
+                  <label for="ai-provider-select" style="font-size:13.5px;font-weight:500;">{{ wb.l('供应商渠道', 'Provider') }}</label>
                   <button
                     id="add-custom-provider-btn"
                     type="button"
@@ -61,7 +61,7 @@
                     :disabled="wb.busy.value"
                     @click="addingCustom = !addingCustom"
                   >
-                    {{ addingCustom ? '取消添加' : '+ 添加自定义渠道' }}
+                    {{ addingCustom ? wb.l('取消', 'Cancel') : wb.l('+ 添加渠道', '+ Add Provider') }}
                   </button>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -74,25 +74,41 @@
                     @update:value="onProviderChange"
                   />
                   <n-button
-                    v-if="currentProvider.custom"
-                    id="delete-custom-provider-btn"
+                    v-if="providerList.length > 1"
+                    id="delete-provider-btn"
                     size="small"
                     quaternary
                     type="error"
                     :disabled="wb.busy.value"
                     @click="removeCurrentProvider('delete')"
                   >
-                    删除渠道
+                    {{ wb.l('删除渠道', 'Delete') }}
                   </n-button>
                 </div>
               </div>
 
               <div v-if="addingCustom" id="new-custom-provider-panel" class="ios-inset-panel" style="gap:10px;">
-                <strong style="font-size:13px;">新建自定义 OpenAI 兼容渠道</strong>
+                <div v-if="deletedPresets.length" style="display:flex;flex-direction:column;gap:8px;">
+                  <strong style="font-size:13px;">{{ wb.l('重新添加预设渠道', 'Re-add Built-in Provider') }}</strong>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                    <n-button
+                      v-for="preset in deletedPresets"
+                      :key="preset.id"
+                      :data-restore-provider="preset.id"
+                      size="tiny"
+                      secondary
+                      :disabled="wb.busy.value"
+                      @click="restorePresetProvider(preset)"
+                    >
+                      + {{ preset.name }}
+                    </n-button>
+                  </div>
+                </div>
+                <strong style="font-size:13px;">{{ wb.l('添加自定义渠道', 'Add Custom Provider') }}</strong>
                 <div class="form-two-col">
                   <n-input
                     v-model:value="customForm.name"
-                    placeholder="输入渠道名称"
+                    :placeholder="wb.l('渠道名称', 'Provider name')"
                     :input-props="{ id: 'custom-provider-name', maxlength: 40 }"
                     :disabled="wb.busy.value"
                   />
@@ -104,22 +120,21 @@
                   />
                 </div>
                 <div style="display:flex;justify-content:flex-end;gap:8px;">
-                  <n-button size="small" quaternary @click="addingCustom = false">取消</n-button>
+                  <n-button size="small" quaternary @click="addingCustom = false">{{ wb.l('取消', 'Cancel') }}</n-button>
                   <n-button id="confirm-custom-provider-btn" size="small" type="primary" :disabled="wb.busy.value" @click="createCustomProvider">
-                    创建并选中
+                    {{ wb.l('创建并选中', 'Create & Select') }}
                   </n-button>
                 </div>
               </div>
 
               <div>
-                <label for="ai-baseurl-input" style="display:block;font-size:13.5px;font-weight:500;margin-bottom:6px;">接口地址（Base URL）</label>
+                <label for="ai-baseurl-input" style="display:block;font-size:13.5px;font-weight:500;margin-bottom:6px;">{{ wb.l('接口地址（Base URL）', 'Base URL') }}</label>
                 <n-input
                   v-model:value="aiForm.baseUrl"
                   placeholder="https://api.deepseek.com"
                   :input-props="{ id: 'ai-baseurl-input', maxlength: 250 }"
                   :disabled="wb.busy.value"
                 />
-                <p class="muted-label" style="margin-top:4px;font-family:monospace;font-size:12px;">{{ normalizedUrlPreview }}</p>
               </div>
 
               <div>
@@ -133,7 +148,7 @@
                     :disabled="wb.busy.value"
                     @click="removeCurrentProvider('clearKey')"
                   >
-                    清除此渠道密钥
+                    {{ wb.l('清除密钥', 'Clear Key') }}
                   </button>
                   <a
                     v-else-if="currentProvider.keyLink"
@@ -143,7 +158,7 @@
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    获取 {{ currentProvider.name }} API Key
+                    {{ wb.l(`获取 ${currentProvider.name} API Key`, `Get ${currentProvider.name} API Key`) }}
                   </a>
                 </div>
                 <n-input
@@ -167,12 +182,13 @@
                     </button>
                   </template>
                 </n-input>
-                <p class="muted-label" style="margin-top:4px;">{{ apiKeyHelperText }}</p>
               </div>
 
               <div>
                 <div class="ios-header-row" style="margin-bottom:6px;">
-                  <label for="model-visibility-trigger" style="font-size:13.5px;font-weight:500;">选择出现在工作区的模型</label>
+                  <label for="model-visibility-trigger" style="font-size:13.5px;font-weight:500;">
+                    {{ wb.l('选择出现在工作区的模型', 'Visible Workspace Models') }}
+                  </label>
                   <span style="font-size:12px;color:var(--text-muted);">{{ modelCountLabel }}</span>
                 </div>
                 <n-popover
@@ -202,7 +218,7 @@
                         v-model:value="modelSearchQuery"
                         size="small"
                         clearable
-                        placeholder="搜索模型名称..."
+                        :placeholder="wb.l('搜索模型名称...', 'Search models...')"
                         :input-props="{ id: 'model-visibility-search' }"
                       />
                       <div class="model-picker-all-row">
@@ -213,10 +229,10 @@
                           :disabled="!catalogModelsDraft.length"
                           @update:checked="toggleSelectAllModels"
                         >
-                          全选
+                          {{ wb.l('全选', 'Select all') }}
                         </n-checkbox>
                         <span class="muted-label" style="font-size:12px;">
-                          已选 {{ checkedModelsList.length }} / {{ catalogModelsDraft.length }}
+                          {{ wb.l(`已选 ${checkedModelsList.length} / ${catalogModelsDraft.length}`, `${checkedModelsList.length} / ${catalogModelsDraft.length} selected`) }}
                         </span>
                       </div>
                     </div>
@@ -229,38 +245,53 @@
                       >
                         <n-checkbox
                           :checked="effectiveSelectedSet.has(modelId)"
-                          style="flex:1;"
+                          style="flex:1;min-width:0;"
                           @update:checked="checked => toggleSingleModel(modelId, checked)"
                         >
                           <span class="model-picker-id">{{ modelId }}</span>
                         </n-checkbox>
-                        <n-tag
-                          v-if="isModelActiveInWorkspace(modelId)"
-                          size="tiny"
-                          type="info"
-                          round
-                          :bordered="false"
-                        >
-                          当前使用
-                        </n-tag>
-                        <n-tag
-                          v-else-if="isNonChatModel(modelId)"
-                          size="tiny"
-                          :bordered="false"
-                        >
-                          非对话模型
-                        </n-tag>
+                        <div class="model-picker-actions">
+                          <n-tag
+                            v-if="isModelActiveInWorkspace(modelId)"
+                            size="tiny"
+                            type="info"
+                            round
+                            :bordered="false"
+                          >
+                            {{ wb.l('当前使用', 'Active') }}
+                          </n-tag>
+                          <n-tag
+                            v-else-if="isNonChatModel(modelId)"
+                            size="tiny"
+                            :bordered="false"
+                          >
+                            {{ wb.l('非对话模型', 'Non-chat') }}
+                          </n-tag>
+                          <button
+                            type="button"
+                            class="model-delete-btn"
+                            :data-delete-model="modelId"
+                            :title="wb.l(`删除模型：${modelId}`, `Remove model: ${modelId}`)"
+                            :aria-label="wb.l(`删除模型：${modelId}`, `Remove model: ${modelId}`)"
+                            :disabled="wb.busy.value || savingModels"
+                            @click.stop="removeModelEntry(modelId)"
+                          >
+                            <AppIcon name="close" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                     <p v-else class="muted-label" style="margin:8px 0;font-size:12.5px;">
-                      {{ catalogModelsDraft.length ? '没有匹配的模型名称。' : '暂无拉取到的模型，可先点击「测试连通并同步模型」或在下方手动添加。' }}
+                      {{ catalogModelsDraft.length
+                        ? wb.l('没有匹配的模型名称。', 'No matching models.')
+                        : wb.l('暂无拉取到的模型，可先点击「测试连通并同步模型」或在下方手动添加。', 'No models yet. Test & Sync or add a model ID below.') }}
                     </p>
 
                     <div class="model-picker-custom-add">
                       <n-input
                         v-model:value="customModelInput"
                         size="small"
-                        placeholder="输入模型 ID"
+                        :placeholder="wb.l('输入模型 ID', 'Enter model ID')"
                         :input-props="{ id: 'custom-model-add-input', maxlength: 120 }"
                         @keydown.enter.prevent="addCustomModelEntry"
                       />
@@ -271,14 +302,12 @@
                         :disabled="!customModelInput.trim()"
                         @click="addCustomModelEntry"
                       >
-                        添加
+                        {{ wb.l('添加', 'Add') }}
                       </n-button>
                     </div>
                   </div>
                 </n-popover>
-                <p class="muted-label" style="margin-top:4px;">
-                  {{ modelSelectionHint || '勾选后将在工作区模型下拉框中显示。' }}
-                </p>
+                <p v-if="modelSelectionHint" class="muted-label" style="margin-top:4px;">{{ modelSelectionHint }}</p>
               </div>
 
               <n-alert
@@ -286,7 +315,7 @@
                 id="ai-key-feedback"
                 type="error"
                 role="alert"
-                :title="aiFeedback?.title || '操作失败，未覆盖原有配置'"
+                :title="aiFeedback?.title || wb.l('操作失败，未覆盖原有配置', 'Action failed; previous config preserved')"
                 closable
                 @close="clearAiFeedback"
               >
@@ -304,12 +333,12 @@
               </n-alert>
 
               <div class="ios-header-row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-                <n-button id="cancel-ai-key-btn" quaternary @click="cancelAiKey">关闭</n-button>
+                <n-button id="cancel-ai-key-btn" quaternary @click="cancelAiKey">{{ wb.l('关闭', 'Close') }}</n-button>
                 <n-button id="test-sync-provider-btn" secondary :loading="wb.busy.value && aiPendingAction === 'test'" :disabled="wb.busy.value" @click="testAndSyncProvider">
-                  测试连通并同步模型
+                  {{ wb.l('测试连通并同步模型', 'Test & Sync Models') }}
                 </n-button>
                 <n-button id="save-ai-key-btn" attr-type="submit" type="primary" :loading="wb.busy.value && aiPendingAction === 'save'" :disabled="wb.busy.value">
-                  保存渠道设置
+                  {{ wb.l('保存渠道设置', 'Save Provider') }}
                 </n-button>
               </div>
             </form>
@@ -374,6 +403,11 @@ const providerList = computed(() => {
   return Array.isArray(fromServer) && fromServer.length ? fromServer : fallbackProviders;
 });
 
+const deletedPresets = computed(() => {
+  const list = props.wb.connectionData.value?.deletedPresets;
+  return Array.isArray(list) ? list : [];
+});
+
 const cleanProviderOptions = computed(() => providerList.value.map(p => {
   if (!p.hasKey) return { label: p.name, value: p.id };
   const visibleLen = Array.isArray(p.visibleModels)
@@ -397,38 +431,20 @@ const headerStatusText = computed(() => {
   return statusView.value.reason;
 });
 
-const normalizedUrlPreview = computed(() => {
-  const clean = (aiForm.baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
-  return clean ? `实际请求：${clean}/chat/completions` : '请填写完整接口地址，如 https://api.deepseek.com';
-});
-
 const apiKeyPlaceholder = computed(() => {
-  if (currentProvider.value.noKeyNeeded) return '本地 Ollama 默认无需 API Key';
-  const defaultSavedLabel = isMultiTenant.value ? '已服务端加密托管' : '已本机 DPAPI 加密保存';
-  const inputLabel = isMultiTenant.value ? '服务端 HKDF + AES-256-GCM 加密托管' : '本机 DPAPI 加密保存';
+  if (currentProvider.value.noKeyNeeded) return props.wb.l('无需 API Key', 'No API key required');
   if (currentProvider.value.hasKey) {
-    const hint = currentProvider.value.keyHint || defaultSavedLabel;
-    return `${hint}（仅更换密钥时再填）`;
+    return currentProvider.value.keyHint || props.wb.l('已保存密钥', 'Key saved');
   }
-  return `请输入 API Key（${inputLabel}）`;
-});
-
-const apiKeyHelperText = computed(() => {
-  if (currentProvider.value.noKeyNeeded) return '直接点击保存即可启用本机 Ollama 并同步模型到工作区。';
-  if (currentProvider.value.hasKey) {
-    return isMultiTenant.value
-      ? '已按你的账号加密托管在服务端；修改地址、拉取模型或开关防刷护栏均无需重填。'
-      : '已加密保存在本机；修改地址、拉取模型或开关防刷护栏均无需重填。';
-  }
-  return '按渠道单独加密保存，互不覆盖；保存后模型将自动出现在工作区下拉列表。';
+  return props.wb.l('输入 API Key', 'Enter API Key');
 });
 
 const budgetLine = computed(() => {
   const s = statusView.value.usageSummary;
-  if (!s) return props.wb.aiConnection.loading ? '护栏状态读取中' : '护栏配置暂不可读';
+  if (!s) return props.wb.aiConnection.loading ? props.wb.l('读取中…', 'Loading…') : '';
   return s.unlimited
-    ? '每日防刷上限：已关闭每日上限（仍保留单次防爆与并发锁）'
-    : `每日防刷上限：日上限 ¥${Number(s.dailyLimitCny).toFixed(2)}（北京时间 00:00 自动重置）`;
+    ? props.wb.l('每日防刷上限：不限制', 'Daily spend cap: Unlimited')
+    : props.wb.l(`每日防刷上限：¥${Number(s.dailyLimitCny).toFixed(2)}/天`, `Daily spend cap: ¥${Number(s.dailyLimitCny).toFixed(2)}/day`);
 });
 
 const effectiveSelectedSet = computed(() => (
@@ -571,6 +587,11 @@ watch(() => props.wb.settingsTab.value, tab => {
   if (props.wb.settingsOpen.value && tab === 'ai') {
     syncGuardFromSummary(props.wb.connectionData.value?.usageSummary);
     props.wb.loadRemoteBalance();
+  } else if (modelPopoverOpen.value) {
+    modelPopoverOpen.value = false;
+    if (modelSelectionDirty.value && !props.wb.busy.value && (currentProvider.value.hasKey || currentProvider.value.noKeyNeeded)) {
+      void persistModelVisibility({ silent: true });
+    }
   }
 });
 
@@ -731,7 +752,27 @@ function addCustomModelEntry() {
   modelSelectionHint.value = '';
 }
 
-async function persistModelVisibility({ silent = false } = {}) {
+function removeModelEntry(modelId) {
+  if (!modelId || savingModels.value || props.wb.busy.value) return;
+  const nextCatalog = catalogModelsDraft.value.filter(m => m !== modelId);
+  const nextSelected = selectedModelsDraft.value === null
+    ? [...nextCatalog]
+    : selectedModelsDraft.value.filter(m => m !== modelId && nextCatalog.includes(m));
+  catalogModelsDraft.value = nextCatalog;
+  selectedModelsDraft.value = nextSelected;
+  modelSelectionDirty.value = true;
+  modelSelectionHint.value = '';
+  if (currentProvider.value.hasKey || currentProvider.value.noKeyNeeded) {
+    void persistModelVisibility({
+      silent: false,
+      customToast: props.wb.l(`已删除模型 ${modelId}`, `Removed model ${modelId}`),
+    });
+  } else {
+    props.wb.showToast(props.wb.l(`已从列表中移除 ${modelId}`, `Removed ${modelId}`));
+  }
+}
+
+async function persistModelVisibility({ silent = false, customToast = '' } = {}) {
   const cur = currentProvider.value;
   if (!cur.hasKey && !cur.noKeyNeeded) return;
   if (!modelSelectionDirty.value || savingModels.value) return;
@@ -758,10 +799,13 @@ async function persistModelVisibility({ silent = false } = {}) {
       modelSelectionDirty.value = false;
     }
     const visibleCount = updatedProvider?.visibleModels?.length ?? checkedModelsList.value.length;
-    modelSelectionHint.value = `已保存工作区可见模型（${visibleCount} / ${catalogModelsDraft.value.length} 个）`;
-    if (!silent) props.wb.showToast(modelSelectionHint.value);
+    modelSelectionHint.value = props.wb.l(
+      `已保存工作区可见模型（${visibleCount} / ${catalogModelsDraft.value.length} 个）`,
+      `Saved visible models (${visibleCount} / ${catalogModelsDraft.value.length})`,
+    );
+    if (!silent) props.wb.showToast(customToast || modelSelectionHint.value);
   } catch (error) {
-    aiError.value = error?.message || '保存可见模型失败。';
+    aiError.value = error?.message || props.wb.l('保存可见模型失败。', 'Failed to save models.');
   } finally {
     savingModels.value = false;
   }
@@ -804,7 +848,7 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
         syncModels,
         activate,
       };
-      if (catalogModelsDraft.value.length && (modelSelectionDirty.value || !syncModels)) {
+      if (modelSelectionDirty.value || (!syncModels && catalogModelsDraft.value.length)) {
         payload.models = catalogModelsDraft.value;
       }
       if (selectedModelsDraft.value !== null) {
@@ -887,20 +931,37 @@ function createCustomProvider() {
   });
 }
 
+async function restorePresetProvider(preset) {
+  props.wb.runAction(aiError, async () => {
+    await props.wb.request('/api/connection/provider/delete', {
+      method: 'POST',
+      body: { id: preset.id, action: 'restore' },
+    });
+    addingCustom.value = false;
+    aiForm.apiKey = '';
+    await props.wb.loadConnectionStatus();
+    onProviderChange(preset.id);
+    props.wb.showToast(props.wb.l(`已重新添加「${preset.name}」，请填写 API Key`, `Re-added "${preset.name}". Enter an API key to use it.`));
+  });
+}
+
 async function removeCurrentProvider(action) {
   const cur = currentProvider.value;
   const ok = await props.wb.confirmAction(
     action === 'delete'
       ? {
-          title: '删除自定义渠道',
-          content: `确定删除自定义渠道「${cur.name}」吗？删除后该渠道配置与密钥将一并移除。`,
-          positiveText: '确认删除',
+          title: props.wb.l('删除供应商渠道', 'Delete Provider'),
+          content: props.wb.l(
+            `确定删除「${cur.name}」吗？该渠道及已保存的 API Key 将一并删除，后续重新添加需重新填写密钥。`,
+            `Delete "${cur.name}"? Its saved API key will be permanently removed.`,
+          ),
+          positiveText: props.wb.l('确认删除', 'Delete'),
           type: 'error',
         }
       : {
-          title: '清除渠道密钥',
-          content: `确定清除「${cur.name}」保存的 API Key 吗？清除后可随时重新填写。`,
-          positiveText: '确认清除',
+          title: props.wb.l('清除渠道密钥', 'Clear API Key'),
+          content: props.wb.l(`确定清除「${cur.name}」的 API Key 吗？`, `Clear saved API key for "${cur.name}"?`),
+          positiveText: props.wb.l('确认清除', 'Clear'),
           type: 'error',
         },
   );
@@ -914,7 +975,9 @@ async function removeCurrentProvider(action) {
     await props.wb.loadConnectionStatus();
     props.wb.loadRemoteBalance();
     syncAiFromStatus();
-    props.wb.showToast(action === 'delete' ? `已删除渠道「${cur.name}」` : `已清除「${cur.name}」密钥`);
+    props.wb.showToast(action === 'delete'
+      ? props.wb.l(`已删除「${cur.name}」及其密钥`, `Deleted "${cur.name}" and its key`)
+      : props.wb.l(`已清除「${cur.name}」密钥`, `Cleared key for "${cur.name}"`));
   });
 }
 
@@ -1045,6 +1108,43 @@ function cancelAiKey() {
   font-size: 13px;
   color: var(--text-primary);
   word-break: break-all;
+}
+
+.model-picker-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.model-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.model-delete-btn :deep(.nav-icon) {
+  width: 13px;
+  height: 13px;
+}
+
+.model-delete-btn:hover:not(:disabled) {
+  background: var(--err-bg);
+  color: var(--err-text);
+}
+
+.model-delete-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .model-picker-custom-add {

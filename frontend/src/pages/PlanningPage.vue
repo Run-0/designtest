@@ -1,43 +1,45 @@
 <template>
   <section id="page-planning" class="page-shell" aria-labelledby="planning-title">
     <div class="ios-header-row">
-      <n-tabs type="segment" :value="'planning'" style="max-width:160px;">
-        <n-tab name="planning">待写选题</n-tab>
+      <n-tabs type="segment" :value="'planning'" style="max-width:180px;">
+        <n-tab name="planning">{{ wb.l('待写选题', 'Topic Queue') }}</n-tab>
       </n-tabs>
     </div>
 
     <div class="ios-card">
       <div class="ios-header-row">
-        <h1 id="planning-title" class="ios-page-title" tabindex="-1">当前未发布队列</h1>
+        <h1 id="planning-title" class="ios-page-title" tabindex="-1">{{ wb.l('当前未发布队列', 'Unpublished Queue') }}</h1>
         <n-button id="manual-topic-btn" secondary size="small" :disabled="wb.busy.value" @click="toggleManualPanel">
-          手动加一条
+          {{ wb.l('手动加一条', 'Add Topic') }}
         </n-button>
       </div>
 
       <!-- AI 选题工具条 -->
       <div class="ai-suggest-toolbar">
         <div style="flex:1;min-width:160px;">
-          <label class="sr-only" for="ai-plan-focus">本轮选题范围陈述（选填）</label>
+          <label class="sr-only" for="ai-plan-focus">{{ wb.l('本轮选题范围陈述（选填）', 'Topic focus (optional)') }}</label>
           <n-input
             v-model:value="focusInput"
-            placeholder="聚焦方向（选填）"
+            :placeholder="wb.l('聚焦方向（选填）', 'Focus direction (optional)')"
             :input-props="{ id: 'ai-plan-focus', maxlength: 200 }"
             :disabled="wb.busy.value"
           />
         </div>
         <div class="ai-suggest-controls">
-          <label class="sr-only" for="plan-count">生成数量</label>
+          <label class="sr-only" for="plan-count">{{ wb.l('生成数量', 'Count') }}</label>
           <n-select
             id="plan-count"
             v-model:value="planCount"
             :options="planCountOptions"
             size="small"
-            style="width:88px;"
+            style="width:94px;"
             :disabled="wb.busy.value"
           />
           <ModelSelector id="plan-model-selector" :wb="wb" />
           <n-button id="ai-plan-btn" type="primary" size="small" :loading="wb.aiTask.active && wb.aiTask.page === 'planning'" :disabled="wb.busy.value || wb.aiTask.active" @click="triggerAiPlan">
-            {{ (wb.aiTask.active && wb.aiTask.page === 'planning') ? `正在规划 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : '生成选题建议' }}
+            {{ (wb.aiTask.active && wb.aiTask.page === 'planning')
+              ? wb.l(`正在规划 (${wb.formatElapsed(wb.aiTask.elapsedSec)})`, `Planning (${wb.formatElapsed(wb.aiTask.elapsedSec)})`)
+              : wb.l('生成选题建议', 'Suggest Topics') }}
           </n-button>
         </div>
       </div>
@@ -57,24 +59,24 @@
       <!-- 手动加一条 -->
       <div v-if="manualOpen" id="manual-topic-panel" class="ios-inset-panel">
         <div class="ios-header-row">
-          <strong>手动添加新选题</strong>
-          <n-button id="manual-topic-close" quaternary size="small" @click="closeManualPanel">取消</n-button>
+          <strong>{{ wb.l('手动添加新选题', 'Add New Topic') }}</strong>
+          <n-button id="manual-topic-close" quaternary size="small" @click="closeManualPanel">{{ wb.l('取消', 'Cancel') }}</n-button>
         </div>
         <form id="manual-topic-form" style="display:flex;flex-direction:column;gap:12px;" @submit.prevent="submitManualTopic">
           <div>
-            <label for="manual-topic-title" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">选题标题</label>
+            <label for="manual-topic-title" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">{{ wb.l('选题标题', 'Topic Title') }}</label>
             <n-input
               v-model:value="manualTitle"
-              placeholder="输入选题标题"
+              :placeholder="wb.l('输入选题标题', 'Enter topic title')"
               :input-props="{ id: 'manual-topic-title', required: true, maxlength: 200 }"
               :disabled="wb.busy.value"
             />
           </div>
           <div>
-            <label for="manual-topic-angle" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">切入角度或备注（选填）</label>
+            <label for="manual-topic-angle" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">{{ wb.l('切入角度或备注（选填）', 'Angle / Notes (optional)') }}</label>
             <n-input
               v-model:value="manualAngle"
-              placeholder="输入切入角度（选填）"
+              :placeholder="wb.l('输入切入角度（选填）', 'Enter angle or notes (optional)')"
               :input-props="{ id: 'manual-topic-angle', maxlength: 500 }"
               :disabled="wb.busy.value"
             />
@@ -82,7 +84,7 @@
           <p v-if="manualError" id="manual-topic-error" class="form-error" role="alert">{{ manualError }}</p>
           <div>
             <n-button id="manual-topic-submit" attr-type="submit" type="primary" size="small" :disabled="wb.busy.value">
-              加入待写队列
+              {{ wb.l('加入待写队列', 'Add to Queue') }}
             </n-button>
           </div>
         </form>
@@ -161,9 +163,11 @@
         </div>
 
         <div class="ios-header-row">
-          <span id="ai-plan-selected-count" class="muted-label">已选 {{ selectedCount }} 个选题</span>
+          <span id="ai-plan-selected-count" class="muted-label">
+            {{ wb.l(`已选 ${selectedCount} 个选题`, `${selectedCount} selected`) }}
+          </span>
           <n-button id="ai-plan-confirm" type="primary" size="small" :disabled="wb.busy.value || selectedCount === 0" @click="confirmAdopt">
-            确认采纳
+            {{ wb.l('确认采纳', 'Adopt Selected') }}
           </n-button>
         </div>
         <p v-if="adoptError" id="ai-plan-error" class="form-error" role="alert">{{ adoptError }}</p>
@@ -218,12 +222,12 @@
       </div>
 
       <!-- 内容列表 -->
-      <div id="content-list" class="ios-list" aria-label="内容任务队列">
+      <div id="content-list" class="ios-list" :aria-label="wb.l('内容任务队列', 'Topic queue')">
         <div v-if="!visibleItems.length" style="padding:36px 16px;text-align:center;">
-          <n-empty :description="pendingItems.length ? '当前筛选下没有选题' : '暂无待写选题'">
+          <n-empty :description="pendingItems.length ? wb.l('当前筛选下没有选题', 'No topics match this filter') : wb.l('暂无待写选题', 'No topics in queue yet')">
             <template #extra>
               <n-button size="small" secondary @click="pendingItems.length ? (filter = 'all') : wb.navigate('idea')">
-                {{ pendingItems.length ? '查看全部' : '先评估一个新想法' }}
+                {{ pendingItems.length ? wb.l('查看全部', 'Show All') : wb.l('先评估一个新想法', 'Evaluate a New Idea') }}
               </n-button>
             </template>
           </n-empty>
@@ -244,13 +248,13 @@
             <div v-if="item.angle" class="ios-row-desc">{{ item.angle }}</div>
           </div>
           <div class="ios-row-meta">
-            <span>第 {{ formatNumber(item.revision) }} 版</span>
-            <n-tag size="small" round :type="statusType(item.status)" :bordered="false">{{ statusLabel(item.status) }}</n-tag>
+            <span>{{ wb.l(`第 ${formatNumber(item.revision)} 版`, `Rev ${formatNumber(item.revision)}`) }}</span>
+            <n-tag size="small" round :type="statusType(item.status)" :bordered="false">{{ wb.statusLabel(item.status) }}</n-tag>
             <button
               type="button"
               class="icon-btn delete-topic-btn"
-              title="删除选题"
-              :aria-label="'删除选题：' + item.title"
+              :title="wb.l('删除选题', 'Delete topic')"
+              :aria-label="wb.l(`删除选题：${item.title}`, `Delete topic: ${item.title}`)"
               :disabled="wb.busy.value"
               @click.stop="deleteTopic(item)"
             >
@@ -278,7 +282,10 @@ const props = defineProps({
 
 const focusInput = ref('');
 const planCount = ref(3);
-const planCountOptions = [1, 2, 3, 4, 5].map(n => ({ label: `${n} 条`, value: n }));
+const planCountOptions = computed(() => [1, 2, 3, 4, 5].map(n => ({
+  label: props.wb.l(`${n} 条`, `${n} topics`),
+  value: n,
+})));
 const planError = ref('');
 
 const manualOpen = ref(false);
@@ -302,11 +309,11 @@ const pendingItems = computed(() => {
 
 const filterTabs = computed(() => {
   const defs = [
-    ['all', '全部'],
-    ['idea', '待起草'],
-    ['draft', '草稿'],
-    ['reviewed', '已检查'],
-    ['approved', '待发布'],
+    ['all', props.wb.l('全部', 'All')],
+    ['idea', props.wb.l('待起草', 'To Draft')],
+    ['draft', props.wb.l('草稿', 'Draft')],
+    ['reviewed', props.wb.l('已检查', 'Checked')],
+    ['approved', props.wb.l('待发布', 'Ready')],
   ];
   return defs.map(([value, label]) => ({
     value,

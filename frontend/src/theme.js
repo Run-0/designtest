@@ -3,6 +3,7 @@ export const ACCENT_PRESETS = {
   coral: {
     id: 'coral',
     label: '珊瑚红',
+    labelEn: 'Coral Red',
     swatch: '#ff2442',
     primary: '#ff2442',
     hover: '#e61e3a',
@@ -16,6 +17,7 @@ export const ACCENT_PRESETS = {
   blue: {
     id: 'blue',
     label: '苹果蓝',
+    labelEn: 'Apple Blue',
     swatch: '#007aff',
     primary: '#007aff',
     hover: '#0066d6',
@@ -29,6 +31,7 @@ export const ACCENT_PRESETS = {
   teal: {
     id: 'teal',
     label: '翡翠青',
+    labelEn: 'Jade Teal',
     swatch: '#0f766e',
     primary: '#0f766e',
     hover: '#0d655e',
@@ -42,6 +45,7 @@ export const ACCENT_PRESETS = {
   violet: {
     id: 'violet',
     label: '极光紫',
+    labelEn: 'Aurora Violet',
     swatch: '#7c3aed',
     primary: '#7c3aed',
     hover: '#6d28d9',
@@ -55,6 +59,7 @@ export const ACCENT_PRESETS = {
   amber: {
     id: 'amber',
     label: '琥珀橙',
+    labelEn: 'Warm Amber',
     swatch: '#d97706',
     primary: '#d97706',
     hover: '#b45309',
@@ -68,6 +73,7 @@ export const ACCENT_PRESETS = {
   graphite: {
     id: 'graphite',
     label: '墨曜石',
+    labelEn: 'Graphite',
     swatch: '#475569',
     primary: '#475569',
     hover: '#334155',
@@ -79,6 +85,48 @@ export const ACCENT_PRESETS = {
     darkText: '#cbd5e1',
   },
 };
+
+export const BG_PRESETS = {
+  clean: {
+    id: 'clean',
+    label: '纯净留白',
+    labelEn: 'Clean Paper',
+    swatchLight: '#f6f6f8',
+    swatchDark: '#16181e',
+  },
+  mist: {
+    id: 'mist',
+    label: '极淡晨雾',
+    labelEn: 'Soft Mist',
+    swatchLight: 'radial-gradient(circle at 25% 25%, #dbeafe 0%, #f5f3ff 55%, #f8fafc 100%)',
+    swatchDark: 'radial-gradient(circle at 25% 25%, #1e3a5f 0%, #1e1b4b 55%, #0f1118 100%)',
+  },
+  aurora: {
+    id: 'aurora',
+    label: '柔彩薄纱',
+    labelEn: 'Gentle Aurora',
+    swatchLight: 'linear-gradient(135deg, #e0f2fe 0%, #f3e8ff 52%, #ffedd5 100%)',
+    swatchDark: 'linear-gradient(135deg, #0c2b3d 0%, #271a3e 52%, #2c1d19 100%)',
+  },
+  dots: {
+    id: 'dots',
+    label: '微点纸纹',
+    labelEn: 'Subtle Dots',
+    swatchLight: 'radial-gradient(#94a3b8 1px, #f7f6f3 1px)',
+    swatchDark: 'radial-gradient(#64748b 1px, #12141a 1px)',
+  },
+  grid: {
+    id: 'grid',
+    label: '极细格栅',
+    labelEn: 'Fine Grid',
+    swatchLight: 'linear-gradient(90deg, rgba(100,116,139,0.28) 1px, transparent 1px), linear-gradient(rgba(100,116,139,0.28) 1px, #f5f7fa 1px)',
+    swatchDark: 'linear-gradient(90deg, rgba(148,163,184,0.25) 1px, transparent 1px), linear-gradient(rgba(148,163,184,0.25) 1px, #111319 1px)',
+  },
+};
+
+export function resolveBgPreset(id) {
+  return BG_PRESETS[id] || BG_PRESETS.clean;
+}
 
 export const FONT_SCALE_PRESETS = {
   s: {
@@ -141,9 +189,7 @@ export function buildThemeOverrides({ dark = false, accent = 'coral', liquidGlas
   const borderBase = dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.10)';
   const borderHover = dark ? 'rgba(255, 255, 255, 0.26)' : 'rgba(0, 0, 0, 0.20)';
   const surfaceColor = dark ? '#191c24' : '#ffffff';
-  const popoverColor = liquidGlass
-    ? (dark ? 'rgba(24, 28, 38, 0.86)' : 'rgba(255, 255, 255, 0.88)')
-    : (dark ? '#23262e' : 'rgba(255, 255, 255, 0.96)');
+  const popoverColor = dark ? '#181c26' : '#ffffff';
   const inputBg = dark ? '#14161c' : '#ffffff';
 
   return {
@@ -260,6 +306,17 @@ export function buildThemeOverrides({ dark = false, accent = 'coral', liquidGlas
     },
     Dialog: {
       borderRadius: '18px',
+    },
+    Popover: {
+      borderRadius: '12px',
+      boxShadow: dark ? '0 18px 46px rgba(0, 0, 0, 0.62)' : '0 14px 36px rgba(15, 23, 42, 0.14)',
+    },
+    Tooltip: {
+      color: dark ? '#272b36' : '#1d1d1f',
+      textColor: '#ffffff',
+      borderRadius: '10px',
+      padding: '6px 11px',
+      boxShadow: dark ? '0 10px 26px rgba(0, 0, 0, 0.55)' : '0 8px 20px rgba(15, 23, 42, 0.22)',
     },
     Tag: {
       borderRadius: '999px',

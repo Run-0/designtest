@@ -12,7 +12,7 @@ import {
   DEFAULT_DAILY_LIMIT_CNY,
   buildPresetProvidersList,
 } from './ai-client.mjs';
-import { generateAiDraft, refineAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources, diagnosePerformanceWithAi, ocrImageToSourceText } from './ai-workflow.mjs';
+import { generateAiDraft, refineAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources, diagnosePerformanceWithAi } from './ai-workflow.mjs';
 import { extractDocumentSource } from './document-importer.mjs';
 import { extractMetricsFromInput, matchImportedMetricRows } from './metrics-importer.mjs';
 import { createJsonStore, validStoredState } from './store.mjs';
@@ -168,6 +168,7 @@ export function createApp({
   env = null,
   mailer = null,
   onDevMail = null,
+  onCaptchaCreated = null,
   fetchImpl = null,
 } = {}) {
   const runtimeConfig = config ?? loadRuntimeConfig(env ?? {}, { rootDir: ROOT, loadDotEnv: false });
@@ -228,6 +229,7 @@ export function createApp({
         authStore: activeStore.authStore,
         mailer: activeMailer,
         config: runtimeConfig,
+        onCaptchaCreated,
       })
     : {
         authenticateRequest: () => ({ userId: 1, role: 'admin', email: 'local@workbench.invalid', displayName: '本地用户', authMode: 'local' }),
@@ -352,6 +354,20 @@ export function createApp({
           const list = emailFilter ? devInbox.filter(m => m.to === emailFilter) : devInbox;
           return json(res, 200, { messages: list });
         }
+        if (req.method === 'GET' && url.pathname === '/api/auth/dev-captcha') {
+          if (!runtimeConfig.allowDevMailPeek) throw new InputError('未开启开发测试辅助接口。', 404);
+          const cid = String(url.searchParams.get('id') || '').trim();
+          const target = authService.peekCaptchaTarget(cid);
+          if (!target) throw new InputError('未找到拼图题目。', 404);
+          return json(res, 200, target);
+        }
+        if (req.method === 'GET' && url.pathname === '/api/auth/captcha') {
+          return json(res, 200, authService.createCaptchaChallenge(req));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/auth/captcha/verify') {
+          const input = await bodyOf(req);
+          return json(res, 200, authService.verifyCaptchaChallenge(req, input));
+        }
         if (req.method === 'GET' && url.pathname === '/api/auth/me') {
           const ctx = authService.authenticateRequest(req);
           return json(res, 200, {
@@ -376,6 +392,15 @@ export function createApp({
         if (req.method === 'POST' && url.pathname === '/api/auth/login') {
           const input = await bodyOf(req);
           const result = await authService.login(req, input);
+          return json(res, 200, {
+            accessToken: result.accessToken,
+            expiresIn: result.expiresIn,
+            user: result.user,
+          }, { 'Set-Cookie': result.cookieHeader });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/auth/login-code') {
+          const input = await bodyOf(req);
+          const result = await authService.loginWithCode(req, input);
           return json(res, 200, {
             accessToken: result.accessToken,
             expiresIn: result.expiresIn,
@@ -515,7 +540,7 @@ export function createApp({
           if (!input || typeof input !== 'object' || Array.isArray(input)
             || Object.keys(input).some(k => !['id', 'action'].includes(k))
             || typeof input.id !== 'string'
-            || (input.action !== undefined && !['clearKey', 'delete'].includes(input.action))) {
+            || (input.action !== undefined && !['clearKey', 'delete', 'restore'].includes(input.action))) {
             throw new InputError('渠道删除或清密参数无效。');
           }
           return json(res, 200, scopedAi.clearProviderOrDelete(input));
@@ -580,24 +605,6 @@ export function createApp({
           const input = await bodyOf(req, 3 * 1024 * 1024);
           if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('文件导入请求格式错误。');
           return json(res, 200, extractDocumentSource({ fileName: input.fileName, base64: input.base64 }));
-        }
-        if (req.method === 'POST' && url.pathname === '/api/sources/ocr-image') {
-          const input = await bodyOf(req, 2.5 * 1024 * 1024);
-          if (!input || typeof input !== 'object' || Array.isArray(input)
-            || Object.keys(input).some(k => !['imageDataUrl', 'fileName', 'pageNumber'].includes(k))) {
-            throw new InputError('图片识图请求参数无效。');
-          }
-          if (!scopedAi?.chatVision) throw new InputError('隔离测试服务未配置视觉模型客户端。');
-          const availability = connectionStatus(userId).availability;
-          if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
-          return await runTrackedAiTask(userId, { task: 'ocr', page: 'sources', taskLabel: '图片/PDF 识图' }, async () => {
-            const result = await ocrImageToSourceText(scopedAi, {
-              imageDataUrl: input.imageDataUrl,
-              fileName: input.fileName,
-              pageNumber: input.pageNumber,
-            });
-            return json(res, 200, result);
-          });
         }
         if (req.method === 'POST' && url.pathname === '/api/report/import-preview') {
           const input = await bodyOf(req, 3 * 1024 * 1024);
@@ -759,7 +766,7 @@ export function createApp({
         if (req.method === 'POST' && refineMatch) {
           const input = await bodyOf(req);
           if (!input || typeof input !== 'object' || Array.isArray(input)
-            || Object.keys(input).some(k => !['instruction', 'expectedRevision'].includes(k))) {
+            || Object.keys(input).some(k => !['instruction', 'expectedRevision', 'selection'].includes(k))) {
             throw new InputError('AI 微调请求参数无效。');
           }
           if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
@@ -788,6 +795,7 @@ export function createApp({
               if (sse) sse.send('status', { message: '正在按你的要求局部微调…' });
               const result = await refineAiDraft(scopedAi, structuredClone(beforeState), structuredClone(item), {
                 instruction: input.instruction,
+                selection: input.selection ?? null,
                 ...(sse ? {
                   onStream: partial => {
                     const nextTitle = typeof partial.title === 'string' ? partial.title : lastTitle;
@@ -821,7 +829,14 @@ export function createApp({
               });
               updated.events = updated.events.slice(0, activeStore.limits.maxEvents);
               activeStore.save(updated, userId);
-              const payload = { state: updated, changeSummary: result.changeSummary };
+              const savedItem = updated.items.find(entry => entry.id === item.id);
+              const undoVersionId = savedItem?.versions?.[0]?.id || '';
+              const payload = {
+                state: updated,
+                changeSummary: result.changeSummary,
+                mode: result.mode || 'full',
+                undoVersionId,
+              };
               if (sse) {
                 sse.send('done', payload);
                 sse.end();

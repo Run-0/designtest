@@ -2,22 +2,23 @@
   <n-config-provider
     :theme="wb.resolvedDark.value ? darkTheme : null"
     :theme-overrides="activeThemeOverrides"
-    :locale="zhCN"
-    :date-locale="dateZhCN"
+    :locale="wb.isEn.value ? enUS : zhCN"
+    :date-locale="wb.isEn.value ? dateEnUS : dateZhCN"
   >
     <!-- 仅在开启液态玻璃时挂载 @wxperia/liquid-glass-vue 按键折射滤镜 -->
     <LiquidGlassStage v-if="wb.prefs.liquidGlass" />
-    <a class="skip-link" href="#main-content">跳到主要内容</a>
+    <a class="skip-link" href="#main-content">{{ wb.l('跳到主要内容', 'Skip to main content') }}</a>
 
     <div v-if="wb.bootLoading.value" id="boot-state" class="ios-card" style="max-width:440px;margin:60px auto;text-align:center;" role="status">
       <n-spin size="medium" />
-      <p class="muted-label">正在读取工作台环境…</p>
+      <p class="muted-label">{{ wb.l('正在读取工作台环境…', 'Loading workbench…') }}</p>
     </div>
 
     <AuthPage v-else-if="wb.authRequired.value" :wb="wb" />
 
     <div v-else class="app-layout">
       <SidebarNav
+        :wb="wb"
         :active-page="wb.settingsOpen.value ? '' : wb.page.value"
         :settings-active="wb.settingsOpen.value"
         :collapsed="wb.sidebarCollapsed.value"
@@ -29,10 +30,12 @@
 
       <main id="main-content" class="main-content" tabindex="-1" :aria-busy="(wb.busy.value || wb.aiTask.active) ? 'true' : undefined">
         <div v-if="wb.bootError.value" id="boot-error" class="ios-card" style="max-width:520px;margin:48px auto;">
-          <strong style="font-size:16px;">无法读取工作台数据</strong>
+          <strong style="font-size:16px;">{{ wb.l('无法读取工作台数据', 'Unable to load workbench data') }}</strong>
           <p id="boot-error-message" class="muted-label" style="color:var(--text-secondary);">{{ wb.bootError.value }}</p>
           <div>
-            <n-button id="retry-state" secondary size="small" :disabled="wb.busy.value" @click="wb.boot()">重试读取</n-button>
+            <n-button id="retry-state" secondary size="small" :disabled="wb.busy.value" @click="wb.boot()">
+              {{ wb.l('重试读取', 'Retry') }}
+            </n-button>
           </div>
         </div>
 
@@ -94,9 +97,9 @@
       aria-live="polite"
     >
       <span class="ai-bg-dot" aria-hidden="true"></span>
-      <span>{{ wb.aiTask.label }}后台运行中（{{ wb.formatElapsed(wb.aiTask.elapsedSec) }}）</span>
+      <span>{{ wb.isEn.value ? `${wb.aiTask.label} running (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : `${wb.aiTask.label}后台运行中（${wb.formatElapsed(wb.aiTask.elapsedSec)}）` }}</span>
       <n-button size="tiny" type="primary" secondary @click="wb.navigate(wb.aiTask.page)">
-        回到查看
+        {{ wb.l('回到查看', 'View') }}
       </n-button>
     </div>
 
@@ -110,7 +113,7 @@
 
 <script setup>
 import { computed, onMounted, onBeforeUnmount } from 'vue';
-import { NConfigProvider, NSpin, NButton, NModal, darkTheme, zhCN, dateZhCN } from 'naive-ui';
+import { NConfigProvider, NSpin, NButton, NModal, darkTheme, zhCN, dateZhCN, enUS, dateEnUS } from 'naive-ui';
 import { buildThemeOverrides } from './theme.js';
 import { useWorkbench } from './composables/useWorkbench.js';
 import SidebarNav from './components/SidebarNav.vue';

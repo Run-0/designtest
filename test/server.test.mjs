@@ -1080,68 +1080,58 @@ test('HTTP：GET /api/connection/logs 运行记录、POST /api/items/:id/ai-refi
   assert.ok(readdirSync(dir).some(f => f.includes('.bak_before_import_backup.')), '恢复前应自动生成原数据安全备份');
 });
 
-test('HTTP：POST /api/sources/ocr-image 识图提取（只读不改 state、审计记账）与 PDF 页码范围解析', async t => {
-  const { parsePageRanges } = await import('../frontend/src/utils/pdfImport.js');
+test('本地 PDF 解析护栏：页码解析、扫描件/数学公式/乱码自动体检，且旧识图路由已下线', async t => {
+  const { parsePageRanges, analyzePdfPageText } = await import('../frontend/src/utils/pdfImport.js');
   assert.deepEqual(parsePageRanges('1-3, 5', 10, 5), [1, 2, 3, 5]);
   assert.deepEqual(parsePageRanges('1～2，4，2', 8, 5), [1, 2, 4]);
   assert.throws(() => parsePageRanges('1-6', 10, 5), /最多处理 5 页/);
   assert.throws(() => parsePageRanges('1-12', 10, 50), /超出该 PDF 总页数/);
 
-  const dir = await mkdtemp(join(tmpdir(), 'solo-ocr-http-'));
-  const dataFile = join(dir, 'workspace.json');
-  const aiDir = join(dir, 'ai');
-  const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  // 1) 普通电子文字文章（即使带 1 个常规比较符号 ≤ 也不误报）
+  const cleanRes = analyzePdfPageText({
+    items: [{ str: '内容运营复盘步骤：每周控制在 3 篇以内，单次预算 ≤ 5 元，把读者评论整理进知识库。', fontName: 'f1', transform: [1, 0, 0, 1, 72, 720] }],
+    styles: { f1: { fontFamily: 'sans-serif' } },
+  });
+  assert.equal(cleanRes.isScanned, false);
+  assert.equal(cleanRes.hasFormulaOrGarbled, false);
 
-  const mockAi = createAiClient({
-    directory: aiDir,
-    protect: v => `DPAPI:${v}`,
-    unprotect: v => v.replace(/^DPAPI:/, ''),
-    fetchImpl: async url => {
-      const parsed = new URL(url);
-      if (parsed.pathname.endsWith('/chat/completions')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '例题 1：求 $\\int_0^\\pi x \\sin x dx$。' } }],
-            usage: { prompt_tokens: 300, completion_tokens: 35, total_tokens: 335 },
-          }),
-        };
-      }
-      return { ok: false, status: 404, json: async () => ({}) };
-    },
+  // 2) 扫描件 / 空白页（不足 20 个非空字符）
+  const scannedRes = analyzePdfPageText({
+    items: [{ str: '第 1 页', fontName: 'f1', transform: [1, 0, 0, 1, 72, 40] }],
+    styles: { f1: { fontFamily: 'sans-serif' } },
   });
-  await mockAi.saveProvider({
-    id: 'Qwen',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    apiKey: 'sk-qwen-ocr-http-0000001',
-    activate: true,
-    syncModels: false,
-    models: ['qwen-vl-max'],
+  assert.equal(scannedRes.isScanned, true);
+
+  // 3) 数学公式页（公式字体 + 积分/求和符号）
+  const formulaRes = analyzePdfPageText({
+    items: [
+      { str: '例题 1：计算定积分 ∫_0^1 x^2 dx 并求级数 ∑_{n=1}^∞ 1/n^2。', fontName: 'g_math', transform: [1, 0, 0, 1, 72, 700] },
+    ],
+    styles: { g_math: { fontFamily: 'CMMI10' } },
   });
-  const server = createApp({ dataFile, aiClient: mockAi });
+  assert.equal(formulaRes.isScanned, false);
+  assert.equal(formulaRes.hasFormulaOrGarbled, true);
+  assert.equal(formulaRes.hasMathFont, true);
+  assert.equal(formulaRes.hasMathSymbols, true);
+
+  // 4) 乱码页（Unicode 替换符与私有区乱码）
+  const garbledRes = analyzePdfPageText({
+    items: [{ str: '正文提取异常\uFFFD\uFFFD\uE012\uE013\uE014此处字体映射已丢失，需要转换后导入。', fontName: 'f1', transform: [1, 0, 0, 1, 72, 680] }],
+    styles: { f1: { fontFamily: 'sans-serif' } },
+  });
+  assert.equal(garbledRes.hasFormulaOrGarbled, true);
+  assert.equal(garbledRes.hasGarbledChars, true);
+
+  // 5) 确认旧版 /api/sources/ocr-image 识图路由已彻底下线（返回 404）
+  const dir = await mkdtemp(join(tmpdir(), 'solo-pdf-only-http-'));
+  const dataFile = join(dir, 'workspace.json');
+  const server = createApp({ dataFile });
   t.after(async () => {
     await closeServer(server);
     await rm(dir, { recursive: true, force: true });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
 
-  const beforeState = await fetch(`${base}/api/state`).then(r => r.json());
-  const badOcr = await write(server, 'POST', '/api/sources/ocr-image', { imageDataUrl: 'https://example.com/a.png' });
-  assert.equal(badOcr.status, 400);
-
-  const okOcr = await write(server, 'POST', '/api/sources/ocr-image', {
-    imageDataUrl: TINY_PNG,
-    fileName: 'integral.pdf',
-    pageNumber: 1,
-  });
-  assert.equal(okOcr.status, 200);
-  assert.match(okOcr.json.text, /例题 1/);
-
-  // 只读提取，不改动工作区 state；且运行记录留档
-  const afterState = await fetch(`${base}/api/state`).then(r => r.json());
-  assert.equal(afterState.sources.length, beforeState.sources.length);
-  const logs = await fetch(`${base}/api/connection/logs?limit=5`).then(r => r.json());
-  assert.equal(logs.logs[0].taskLabel, '图片/PDF 识图');
+  const removedRoute = await write(server, 'POST', '/api/sources/ocr-image', { imageDataUrl: 'data:image/png;base64,AA==' });
+  assert.equal(removedRoute.status, 404);
 });

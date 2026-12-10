@@ -90,33 +90,56 @@ test('mutate：返回值的嵌套对象与原 state 彻底隔离', () => {
   assert.deepEqual(original, before);
 });
 
-test('账号资料：去除首尾空白，接受长度与小时数边界，忽略越权字段', () => {
+test('账号资料：去除首尾空白，接受长度、多选平台白名单与小时数边界，忽略越权字段', () => {
   let state = createInitialState();
-  const limits = { name: 80, audience: 300, positioning: 600, platform: 100, tone: 300, goal: 600 };
+  const limits = { name: 80, audience: 300, positioning: 600, tone: 300, goal: 600 };
   for (const [key, length] of Object.entries(limits)) {
     state = apply(state, 'POST', '/api/profile', { [key]: ` ${'字'.repeat(length)} ` });
     assert.equal(state.profile[key], '字'.repeat(length));
   }
+  // 发布平台多选白名单：中英文/数字/词间空格，去重且最多 6 个、单个 ≤ 20 字
+  state = apply(state, 'POST', '/api/profile', { platform: ' 小红书图文、抖音、B站、YouTube、Apple News、抖音、知乎 ' });
+  assert.equal(state.profile.platform, '小红书图文、抖音、B站、YouTube、Apple News、知乎');
+  state = apply(state, 'POST', '/api/profile', { platform: '字'.repeat(20) });
+  assert.equal(state.profile.platform, '字'.repeat(20));
   for (const weeklyHours of [1, 40]) {
     state = apply(state, 'POST', '/api/profile', { weeklyHours });
     assert.equal(state.profile.weeklyHours, weeklyHours);
   }
+  // 选填 writingRules：支持清空、首尾去空白与 600 字边界
+  state = apply(state, 'POST', '/api/profile', { writingRules: '  固定按【原题/思路/答案】排版  ' });
+  assert.equal(state.profile.writingRules, '固定按【原题/思路/答案】排版');
+  state = apply(state, 'POST', '/api/profile', { writingRules: '   ' });
+  assert.equal(state.profile.writingRules, '');
+  state = apply(state, 'POST', '/api/profile', { writingRules: '规'.repeat(600) });
+  assert.equal(state.profile.writingRules, '规'.repeat(600));
   const next = apply(state, 'POST', '/api/profile', { mode: 'agent', schemaVersion: 99, items: [] });
   assert.equal(next.mode, 'template');
   assert.equal(next.schemaVersion, 1);
   assert.equal(Object.hasOwn(next.profile, 'mode'), false);
 });
 
-test('账号资料：拒绝空白、非文字、空字符、超长与非法小时数，失败无部分更新', () => {
+test('账号资料：拒绝空白、非文字、空字符、超长、非法平台字符与非法小时数，失败无部分更新', () => {
   const state = createInitialState();
-  const limits = { name: 80, audience: 300, positioning: 600, platform: 100, tone: 300, goal: 600 };
+  const limits = { name: 80, audience: 300, positioning: 600, tone: 300, goal: 600 };
   for (const [key, length] of Object.entries(limits)) {
     for (const value of ['', ' \n ', null, 123, [], {}, '含\0空字符', '字'.repeat(length + 1)]) {
       rejects(state, 'POST', '/api/profile', { [key]: value });
     }
   }
+  for (const badPlatform of [
+    '', '  ', null, 123, [], {}, '含\0空字符',
+    '小红书<script>', '抖音;DROP TABLE', "B站'", '小红书,抖音', '小红书🔥', '小红书\n抖音',
+    '小红书（人工）', '小红书、', '小红书、、抖音', '字'.repeat(21), '一、二、三、四、五、六、七',
+    Array(5).fill('字'.repeat(20)).join('、'),
+  ]) {
+    rejects(state, 'POST', '/api/profile', { platform: badPlatform });
+  }
   for (const weeklyHours of [0, -1, 41, 1.5, '3', true, null, NaN, Infinity]) {
     rejects(state, 'POST', '/api/profile', { name: '不得部分保存', weeklyHours });
+  }
+  for (const badRules of [null, 123, [], {}, '含\0空字符', '规'.repeat(601)]) {
+    rejects(state, 'POST', '/api/profile', { writingRules: badRules });
   }
 });
 
@@ -259,6 +282,31 @@ test('参考资料：校验并规范化，不自动抓取链接', () => {
   assert.equal(noUrl.sources.at(-1).url, '');
   const boundary = apply(state, 'POST', '/api/sources', { title: '字'.repeat(200), content: '字'.repeat(20000) });
   assert.equal(boundary.sources.at(-1).content.length, 20000);
+});
+
+test('参考资料：PATCH /api/sources/:id 支持修改用户资料标题与正文，拒绝修改内置示例与非法长度', () => {
+  let state = createInitialState();
+  const builtinId = state.sources.find(s => s.kind === 'builtin')?.id;
+  assert.ok(builtinId);
+  rejects(state, 'PATCH', `/api/sources/${builtinId}`, { title: '试图篡改示例' });
+
+  state = apply(state, 'POST', '/api/sources', { title: '原始资料标题', content: '原始资料正文内容。' });
+  const created = state.sources.at(-1);
+  // 即使已被内容条目引用，仍可修改标题与正文（ID 不变，不破坏外键）
+  state = apply(state, 'POST', '/api/plan', { title: '测试引用选题', angle: '测试角度', sourceIds: [created.id] });
+  state = apply(state, 'PATCH', `/api/sources/${created.id}`, {
+    title: '修改后的资料标题',
+    content: '修改后的资料正文内容，更准确。',
+  });
+  const updated = state.sources.find(s => s.id === created.id);
+  assert.equal(updated.title, '修改后的资料标题');
+  assert.equal(updated.content, '修改后的资料正文内容，更准确。');
+  assert.match(state.events[0].message, /已修改资料/);
+
+  rejects(state, 'PATCH', `/api/sources/${created.id}`, {});
+  rejects(state, 'PATCH', `/api/sources/${created.id}`, { title: '' });
+  rejects(state, 'PATCH', `/api/sources/${created.id}`, { content: '字'.repeat(20001) });
+  rejects(state, 'PATCH', '/api/sources/not-exist', { title: '不存在' }, 404);
 });
 
 test('参考资料：支持指定素材类型（video_transcript / manual_post / text），默认 text', () => {

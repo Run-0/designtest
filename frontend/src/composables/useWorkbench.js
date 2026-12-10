@@ -1,6 +1,7 @@
 import { reactive, ref, computed, watch } from 'vue';
 import { AiConnectionStatus } from '../../../public/ai-connection.js';
-import { PAGE_NAMES, ACCENT_PRESETS, resolveAccentPreset } from '../theme.js';
+import { PAGE_NAMES, ACCENT_PRESETS, BG_PRESETS, resolveAccentPreset, resolveBgPreset } from '../theme.js';
+import { normalizeLocale, getPageTitle, getStatusLabel } from '../i18n/index.js';
 
 const PREFS_KEY = 'workbench.prefs.v1';
 const VALID_FONT_SIZES = new Set(['s', 'm', 'l']);
@@ -15,7 +16,9 @@ function loadPrefs() {
   return {
     themeMode: ['light', 'dark', 'system'].includes(raw.themeMode) ? raw.themeMode : 'light',
     accentColor: Object.hasOwn(ACCENT_PRESETS, raw.accentColor) ? raw.accentColor : 'coral',
+    bgPreset: Object.hasOwn(BG_PRESETS, raw.bgPreset) ? raw.bgPreset : 'clean',
     liquidGlass: raw.liquidGlass === true,
+    locale: normalizeLocale(raw.locale),
     fontSize: VALID_FONT_SIZES.has(raw.fontSize) ? raw.fontSize : 'm',
     sidebarDefault: ['expanded', 'collapsed', 'remember'].includes(raw.sidebarDefault) ? raw.sidebarDefault : 'expanded',
     lastSidebarCollapsed: raw.lastSidebarCollapsed === true,
@@ -30,13 +33,16 @@ function applyFontSize(size) {
   document.documentElement.style.zoom = '';
 }
 
-function applyAppearanceToDocument({ dark, accent, liquidGlass }) {
+function applyAppearanceToDocument({ dark, accent, bgPreset, liquidGlass, locale }) {
   const root = document.documentElement;
   const preset = resolveAccentPreset(accent);
+  const bg = resolveBgPreset(bgPreset);
   root.dataset.theme = dark ? 'dark' : 'light';
   root.dataset.accent = preset.id;
+  root.dataset.bg = bg.id;
   root.dataset.glass = liquidGlass ? 'liquid' : 'standard';
   root.dataset.browser = /firefox/i.test(navigator.userAgent || '') ? 'firefox' : 'chromium';
+  root.lang = locale === 'en-US' ? 'en' : 'zh-CN';
   root.style.colorScheme = dark ? 'dark' : 'light';
   root.style.setProperty('--accent', preset.primary);
   root.style.setProperty('--accent-text', dark ? (preset.darkText || preset.suppl) : preset.primary);
@@ -121,11 +127,6 @@ const AI_TASK_PRESETS = {
     label: 'AI 创作处理',
     steps: ['按定位检索并读取关联资料切片', '围绕真实依据组织正文与引文标注', '校验格式并准备人工审校结果'],
   },
-  sources: {
-    page: 'sources',
-    label: '图片/PDF 识图',
-    steps: ['压缩页面图片并送入视觉模型', '忠实提取文字与数学公式', '回填正文框供核对入库'],
-  },
 };
 
 export function useWorkbench() {
@@ -151,12 +152,35 @@ export function useWorkbench() {
   const resolvedDark = computed(() => (
     prefs.themeMode === 'dark' || (prefs.themeMode === 'system' && systemDark.value)
   ));
+  const isEn = computed(() => prefs.locale === 'en-US');
+  function l(zh, en) {
+    return prefs.locale === 'en-US' ? en : zh;
+  }
+  function statusLabel(status) {
+    return getStatusLabel(status, prefs.locale);
+  }
   const sidebarCollapsed = ref(prefs.sidebarDefault === 'collapsed' || (prefs.sidebarDefault === 'remember' && prefs.lastSidebarCollapsed));
   applyFontSize(prefs.fontSize);
-  applyAppearanceToDocument({ dark: resolvedDark.value, accent: prefs.accentColor, liquidGlass: prefs.liquidGlass });
+  applyAppearanceToDocument({
+    dark: resolvedDark.value,
+    accent: prefs.accentColor,
+    bgPreset: prefs.bgPreset,
+    liquidGlass: prefs.liquidGlass,
+    locale: prefs.locale,
+  });
   watch([prefs, resolvedDark], () => {
     applyFontSize(prefs.fontSize);
-    applyAppearanceToDocument({ dark: resolvedDark.value, accent: prefs.accentColor, liquidGlass: prefs.liquidGlass });
+    applyAppearanceToDocument({
+      dark: resolvedDark.value,
+      accent: prefs.accentColor,
+      bgPreset: prefs.bgPreset,
+      liquidGlass: prefs.liquidGlass,
+      locale: prefs.locale,
+    });
+    if (typeof document !== 'undefined') {
+      const suffix = prefs.locale === 'en-US' ? 'AI Operations Workbench' : '内容运营工作台';
+      document.title = `${getPageTitle(page.value, prefs.locale)} · ${suffix}`;
+    }
     try {
       window.localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs }));
     } catch {
@@ -446,7 +470,6 @@ export function useWorkbench() {
       || path === '/api/plan/ai-suggest'
       || path === '/api/plan/evaluate-idea'
       || path === '/api/report/ai-diagnose'
-      || path === '/api/sources/ocr-image'
     );
     const timeout = window.setTimeout(() => controller.abort(), isLongAiCall ? 150000 : 20000);
     const perform = () => {
@@ -827,7 +850,7 @@ export function useWorkbench() {
       allowApprovedView.value = false;
     }
     page.value = targetPage;
-    document.title = `${PAGE_NAMES[targetPage]} · 内容运营工作台`;
+    document.title = `${getPageTitle(targetPage, prefs.locale)} · ${prefs.locale === 'en-US' ? 'AI Operations Workbench' : '内容运营工作台'}`;
     if (options.updateHistory !== false && window.location.hash !== `#${targetPage}`) {
       window.history.pushState(null, '', `#${targetPage}`);
     }
@@ -938,8 +961,19 @@ export function useWorkbench() {
     }
   }
 
-  async function sendAuthCode({ email, purpose }) {
-    return request('/api/auth/send-code', { method: 'POST', body: { email, purpose } });
+  async function fetchAuthCaptcha() {
+    return request('/api/auth/captcha');
+  }
+
+  async function verifyAuthCaptcha({ challengeId, offsetX, durationMs, trail }) {
+    return request('/api/auth/captcha/verify', {
+      method: 'POST',
+      body: { challengeId, offsetX, durationMs, trail },
+    });
+  }
+
+  async function sendAuthCode({ email, purpose, captchaToken }) {
+    return request('/api/auth/send-code', { method: 'POST', body: { email, purpose, captchaToken } });
   }
 
   async function registerAccount({ email, code, password, displayName }) {
@@ -964,7 +998,20 @@ export function useWorkbench() {
     });
     setSession(res);
     await enterWorkspace();
-    showToast(`欢迎回来，${res?.user?.displayName || res?.user?.email || ''}`);
+    const who = res?.user?.displayName || res?.user?.email || '';
+    showToast(l(`欢迎回来，${who}`, `Welcome back, ${who}`));
+    return res;
+  }
+
+  async function loginWithCode({ email, code }) {
+    const res = await request('/api/auth/login-code', {
+      method: 'POST',
+      body: { email, code },
+    });
+    setSession(res);
+    await enterWorkspace();
+    const who = res?.user?.displayName || res?.user?.email || '';
+    showToast(l(`欢迎回来，${who}`, `Welcome back, ${who}`));
     return res;
   }
 
@@ -1080,6 +1127,9 @@ export function useWorkbench() {
     page,
     prefs,
     resolvedDark,
+    isEn,
+    l,
+    statusLabel,
     sidebarCollapsed,
     settingsOpen,
     settingsTab,
@@ -1142,9 +1192,12 @@ export function useWorkbench() {
     syncEditorFromCurrent,
     pageFromHash,
     boot,
+    fetchAuthCaptcha,
+    verifyAuthCaptcha,
     sendAuthCode,
     registerAccount,
     loginAccount,
+    loginWithCode,
     resetPasswordAccount,
     changePasswordAccount,
     logoutAccount,

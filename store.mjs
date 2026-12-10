@@ -32,6 +32,7 @@ export function validStoredState(state, limits = STORAGE_LIMITS.json) {
   if (!object(state) || state.schemaVersion !== 1 || state.mode !== 'template' || !object(state.profile)) return false;
   const profileLimits = { name: 80, audience: 300, positioning: 600, platform: 100, tone: 300, goal: 600 };
   if (!Object.entries(profileLimits).every(([key, max]) => string(state.profile[key], max)) || !number(state.profile.weeklyHours, 1, 40)) return false;
+  if (state.profile.writingRules !== undefined && !string(state.profile.writingRules, 600, true)) return false;
   if (!Array.isArray(state.sources) || state.sources.length > maxSources || !Array.isArray(state.items) || state.items.length > maxItems || !Array.isArray(state.events) || state.events.length > maxEvents) return false;
   if (!state.sources.every(source => object(source) && string(source.id, 100) && string(source.title, 200) && string(source.content, 20000) &&
       ['builtin', 'user'].includes(source.kind) &&

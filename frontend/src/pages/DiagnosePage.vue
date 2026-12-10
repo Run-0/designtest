@@ -2,29 +2,29 @@
   <section id="page-diagnose" class="page-shell" aria-labelledby="diagnose-title">
     <div class="ios-header-row">
       <n-tabs type="segment" :value="'diagnose'" style="max-width:160px;">
-        <n-tab name="diagnose">AI 诊断</n-tab>
+        <n-tab name="diagnose">{{ wb.l('AI 诊断', 'AI Diagnose') }}</n-tab>
       </n-tabs>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <n-button id="diag-open-playbook-btn" size="small" quaternary @click="wb.openSettings('profile')">
-          经验卡 ({{ enabledPlaybookCount }}/10)
+          {{ wb.l(`经验卡 (${enabledPlaybookCount}/10)`, `Playbook (${enabledPlaybookCount}/10)`) }}
         </n-button>
         <n-button id="diag-go-report-btn" size="small" secondary @click="wb.navigate('report')">
-          查看数据复盘
+          {{ wb.l('查看数据复盘', 'View Analytics') }}
         </n-button>
       </div>
     </div>
 
     <div class="ios-card diag-card-guard">
-      <h1 id="diagnose-title" class="sr-only" tabindex="-1">AI 诊断</h1>
+      <h1 id="diagnose-title" class="sr-only" tabindex="-1">{{ wb.l('AI 诊断', 'AI Diagnose') }}</h1>
 
       <div class="ios-header-row" style="margin-bottom:10px;">
-        <h2 style="font-size:15.5px;font-weight:600;margin:0;">AI 诊断</h2>
+        <h2 style="font-size:15.5px;font-weight:600;margin:0;">{{ wb.l('AI 诊断', 'AI Diagnose') }}</h2>
         <ModelSelector id="diagnose-model-selector" :wb="wb" />
       </div>
 
       <div style="display:flex;flex-direction:column;gap:8px;">
         <label for="diagnose-question-input" style="font-size:13px;font-weight:500;">
-          想让 AI 重点帮你看什么？（选填）
+          {{ wb.l('想让 AI 重点帮你看什么？（选填）', 'What should AI focus on? (optional)') }}
         </label>
         <textarea
           id="diagnose-question-input"
@@ -32,7 +32,7 @@
           class="ios-textarea"
           rows="2"
           maxlength="1200"
-          placeholder="输入想重点分析的问题（选填）"
+          :placeholder="wb.l('输入想重点分析的问题（选填）', 'Ask a specific performance question (optional)')"
           :disabled="wb.busy.value || diagnoseLoading"
         ></textarea>
 
@@ -45,7 +45,9 @@
             :disabled="wb.busy.value || wb.aiTask.active || !rep?.measuredCount || !aiReady"
             @click="runAiDiagnosis"
           >
-            {{ diagnoseLoading ? `正在对比笔记分析（${wb.formatElapsed(wb.aiTask.elapsedSec)}）` : '开始 AI 诊断' }}
+            {{ diagnoseLoading
+              ? wb.l(`正在对比笔记分析（${wb.formatElapsed(wb.aiTask.elapsedSec)}）`, `Analyzing (${wb.formatElapsed(wb.aiTask.elapsedSec)})`)
+              : wb.l('开始 AI 诊断', 'Run AI Diagnosis') }}
           </n-button>
           <span v-if="!rep?.measuredCount" class="muted-label" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span>需先在「数据复盘」导入至少 1 条已发布数据</span>
@@ -123,9 +125,9 @@
       <!-- 1. 一句话结论 + 简短答疑（长对比折叠不晃眼） -->
       <div class="diag-hero-box">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span class="diag-eyebrow">核心结论</span>
+          <span class="diag-eyebrow">{{ wb.l('核心结论', 'Key Takeaway') }}</span>
           <span class="muted-label" style="font-size:12px;">
-            基于 {{ activeDiag.measuredCount }} 篇已发布数据 · 仅供优化参考
+            {{ wb.l(`基于 ${activeDiag.measuredCount} 篇已发布数据 · 仅供优化参考`, `Based on ${activeDiag.measuredCount} measured post(s) · for reference`) }}
           </span>
         </div>
         <strong id="diag-core-conclusion" class="diag-conclusion-text">
@@ -150,9 +152,9 @@
       <div v-if="activeDiag.concreteFixes?.length || activeDiag.suggestedRules?.length || activeDiag.staleRuleHints?.length" style="display:flex;flex-direction:column;gap:12px;">
         <div class="ios-header-row">
           <div>
-            <h3 class="diag-section-title">接下来怎么改</h3>
+            <h3 class="diag-section-title">{{ wb.l('接下来怎么改', 'Actionable Improvements') }}</h3>
           </div>
-          <n-button size="tiny" quaternary @click="wb.openSettings('profile')">管理经验卡 ({{ enabledPlaybookCount }}/10)</n-button>
+          <n-button size="tiny" quaternary @click="wb.openSettings('profile')">{{ wb.l(`管理经验卡 (${enabledPlaybookCount}/10)`, `Playbook (${enabledPlaybookCount}/10)`) }}</n-button>
         </div>
 
         <n-alert v-for="hint in activeDiag.staleRuleHints || []" :key="hint.ruleId" type="warning" :show-icon="true">
@@ -181,7 +183,7 @@
                 :disabled="wb.busy.value"
                 @click="applyFixToDraft(fix)"
               >
-                拿去改草稿
+                {{ wb.l('拿去改草稿', 'Apply to Draft') }}
               </n-button>
               <n-button
                 :id="`save-fix-rule-${idx}`"
@@ -190,7 +192,7 @@
                 :disabled="wb.busy.value || isRuleAdopted(fixToRuleText(fix))"
                 @click="saveFixAsRule(fix)"
               >
-                {{ isRuleAdopted(fixToRuleText(fix)) ? '已记住，下次按这写' : '下次写作记住它' }}
+                {{ isRuleAdopted(fixToRuleText(fix)) ? wb.l('已记住，下次按这写', 'Saved to Playbook') : wb.l('下次写作记住它', 'Save to Playbook') }}
               </n-button>
             </div>
           </div>
@@ -222,13 +224,13 @@
 
       <!-- 3. 下篇可直接写的选题建议 -->
       <div v-if="activeDiag.nextTopics?.length" style="display:flex;flex-direction:column;gap:10px;">
-        <h3 class="diag-section-title">下篇可直接测试的新选题</h3>
+        <h3 class="diag-section-title">{{ wb.l('下篇可直接测试的新选题', 'Suggested Next Topics') }}</h3>
         <div class="topics-grid">
           <div v-for="(topic, idx) in activeDiag.nextTopics" :key="idx" class="diag-topic-card">
             <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
               <strong style="font-size:14px;line-height:1.45;color:var(--text-primary);">{{ topic.title }}</strong>
               <n-tag size="tiny" :type="topic.needsMaterials ? 'warning' : 'success'" :bordered="false" style="flex-shrink:0;">
-                {{ topic.needsMaterials ? '建议补资料' : `${topic.sourceIds.length} 份资料` }}
+                {{ topic.needsMaterials ? wb.l('建议补资料', 'Needs sources') : wb.l(`${topic.sourceIds.length} 份资料`, `${topic.sourceIds.length} source(s)`) }}
               </n-tag>
             </div>
             <p class="diag-topic-desc">{{ topic.angle }}</p>
@@ -241,7 +243,7 @@
                 :disabled="wb.busy.value || isTopicAdopted(topic.title)"
                 @click="adoptDiagnosedTopic(topic, idx)"
               >
-                {{ isTopicAdopted(topic.title) ? '已加入待写选题' : '加入待写选题' }}
+                {{ isTopicAdopted(topic.title) ? wb.l('已加入待写选题', 'Added to Queue') : wb.l('加入待写选题', 'Add to Queue') }}
               </n-button>
               <n-button
                 v-if="isTopicAdopted(topic.title)"
@@ -249,7 +251,7 @@
                 quaternary
                 @click="wb.navigate('planning')"
               >
-                去待写选题
+                {{ wb.l('去待写选题', 'Open Queue') }}
               </n-button>
             </div>
           </div>
@@ -259,7 +261,9 @@
 
     <div v-else-if="!diagnoseLoading" class="ios-card diag-card-guard" style="padding:28px 20px;text-align:center;">
       <p class="muted-label" style="margin:0;">
-        {{ rep?.measuredCount ? '点击上方「开始 AI 诊断」，生成分析与优化建议。' : '请先去「数据复盘」导入小红书导出表格。' }}
+        {{ rep?.measuredCount
+          ? wb.l('点击上方「开始 AI 诊断」，生成分析与优化建议。', 'Click "Run AI Diagnosis" above to analyze performance and get actionable fixes.')
+          : wb.l('请先去「数据复盘」导入小红书导出表格。', 'Import platform metrics in Analytics first.') }}
       </p>
     </div>
   </section>

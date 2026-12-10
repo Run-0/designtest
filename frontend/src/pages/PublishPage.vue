@@ -7,23 +7,25 @@
         style="max-width:280px;"
         @update:value="val => { publishTab = val; }"
       >
-        <n-tab name="pending" data-publish-tab="pending">待发布队列</n-tab>
-        <n-tab name="history" data-publish-tab="history">已发布记录</n-tab>
+        <n-tab name="pending" data-publish-tab="pending">{{ wb.l('待发布队列', 'Ready Queue') }}</n-tab>
+        <n-tab name="history" data-publish-tab="history">{{ wb.l('已发布记录', 'Published') }}</n-tab>
       </n-tabs>
       <span id="publish-count-chip" class="muted-label">
-        {{ publishTab === 'pending' ? `${formatNumber(approvedItems.length)} 篇待发布` : `${formatNumber(publishedItems.length)} 篇已发布` }}
+        {{ publishTab === 'pending'
+          ? wb.l(`${formatNumber(approvedItems.length)} 篇待发布`, `${formatNumber(approvedItems.length)} ready`)
+          : wb.l(`${formatNumber(publishedItems.length)} 篇已发布`, `${formatNumber(publishedItems.length)} published`) }}
       </span>
     </div>
 
     <div class="ios-card">
-      <h1 id="publish-page-title" class="sr-only" tabindex="-1">发布管理</h1>
+      <h1 id="publish-page-title" class="sr-only" tabindex="-1">{{ wb.l('发布管理', 'Publishing') }}</h1>
 
       <!-- 页签 1：待发布队列 -->
-      <div v-if="publishTab === 'pending'" id="publish-pending-list" class="ios-list" aria-label="待发布内容队列">
+      <div v-if="publishTab === 'pending'" id="publish-pending-list" class="ios-list" :aria-label="wb.l('待发布内容队列', 'Ready queue')">
         <div v-if="!approvedItems.length" style="padding:36px 16px;text-align:center;">
-          <n-empty description="暂无待发布内容">
+          <n-empty :description="wb.l('暂无待发布内容', 'No approved items waiting to publish')">
             <template #extra>
-              <n-button size="small" secondary @click="wb.navigate('studio')">前往创作空间</n-button>
+              <n-button size="small" secondary @click="wb.navigate('studio')">{{ wb.l('前往创作空间', 'Open Studio') }}</n-button>
             </template>
           </n-empty>
         </div>
@@ -31,34 +33,34 @@
         <div v-for="item in approvedItems" :key="item.id" class="ios-row-col publish-task-card">
           <div class="ios-header-row">
             <strong class="ios-row-title">{{ item.title }}</strong>
-            <n-tag size="small" round type="success" :bordered="false">待发布</n-tag>
+            <n-tag size="small" round type="success" :bordered="false">{{ wb.l('待发布', 'Ready') }}</n-tag>
           </div>
           <p class="ios-row-desc">{{ previewOf(item.body) }}</p>
 
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <n-button size="small" secondary @click="copyFull(item)">复制正文</n-button>
-            <n-button class="edit-approved-draft-btn" size="small" quaternary @click="wb.openItem(item.id, { allowApproved: true })">修改草稿</n-button>
+            <n-button size="small" secondary @click="copyFull(item)">{{ wb.l('复制正文', 'Copy Text') }}</n-button>
+            <n-button class="edit-approved-draft-btn" size="small" quaternary @click="wb.openItem(item.id, { allowApproved: true })">{{ wb.l('修改草稿', 'Edit Draft') }}</n-button>
           </div>
 
           <form class="publish-register-bar publish-register-stack" @submit.prevent="submitPublish(item)">
             <div class="publish-field-row">
               <div style="flex:1;min-width:200px;">
-                <label class="sr-only" :for="`pub-title-${item.id}`">小红书实际发布标题（若改动过）</label>
+                <label class="sr-only" :for="`pub-title-${item.id}`">{{ wb.l('小红书实际发布标题（若改动过）', 'Published title alias') }}</label>
                 <input
                   :id="`pub-title-${item.id}`"
                   :value="titleInputs[item.id] ?? item.title"
                   type="text"
                   maxlength="200"
                   class="ios-url-input publish-title-input"
-                  placeholder="实际发布标题（未改保持默认）"
+                  :placeholder="wb.l('实际发布标题（未改保持默认）', 'Published title (keep default if unchanged)')"
                   :disabled="wb.busy.value"
                   @input="e => { titleInputs[item.id] = e.target.value; }"
                 />
               </div>
-              <n-button attr-type="submit" type="primary" size="small" :disabled="wb.busy.value">标记已发布</n-button>
+              <n-button attr-type="submit" type="primary" size="small" :disabled="wb.busy.value">{{ wb.l('标记已发布', 'Mark Published') }}</n-button>
             </div>
             <span class="muted-label" style="font-size:12px;">
-              发完点「标记已发布」；若平台改过标题可在此填写，便于后续导表匹配。
+              {{ wb.l('发完点「标记已发布」；若平台改过标题可在此填写，便于后续导表匹配。', 'Click "Mark Published" once posted. Update title alias here if modified on platform.') }}
             </span>
           </form>
           <p v-if="errors[item.id]" class="form-error" role="alert">{{ errors[item.id] }}</p>
@@ -126,10 +128,10 @@
               :disabled="wb.busy.value"
               @click.stop="startEditTitle(item)"
             >
-              {{ item.publishedTitle ? '改发布标题' : '补填平台标题' }}
+              {{ item.publishedTitle ? wb.l('改发布标题', 'Edit Alias') : wb.l('补填平台标题', 'Add Alias') }}
             </n-button>
-            <n-button size="tiny" quaternary @click.stop="wb.openItem(item.id, { allowPublished: true })">查看原稿</n-button>
-            <n-button size="tiny" secondary @click.stop="wb.navigate('report')">去数据复盘</n-button>
+            <n-button size="tiny" quaternary @click.stop="wb.openItem(item.id, { allowPublished: true })">{{ wb.l('查看原稿', 'View Draft') }}</n-button>
+            <n-button size="tiny" secondary @click.stop="wb.navigate('report')">{{ wb.l('去数据复盘', 'Analytics') }}</n-button>
           </div>
         </div>
       </div>

@@ -15,18 +15,22 @@
     <template #empty>
       <div style="padding:8px 10px;text-align:center;">
         <p class="muted-label" style="margin:0 0 6px;">
-          {{ hasReadyProvider ? '当前未勾选可见模型，请在设置勾选或直接输入模型 ID' : '尚未配置可用的模型渠道' }}
+          {{ hasReadyProvider
+            ? wb.l('当前未勾选可见模型，请在设置勾选或直接输入模型 ID', 'No visible models selected. Enable models in Settings or type an ID.')
+            : wb.l('尚未配置可用的模型渠道', 'No AI provider configured yet') }}
         </p>
-        <n-button size="tiny" type="primary" secondary @click="wb.openSettings('ai')">去设置配置渠道</n-button>
+        <n-button size="tiny" type="primary" secondary @click="wb.openSettings('ai')">
+          {{ wb.l('去设置配置渠道', 'Configure Provider') }}
+        </n-button>
       </div>
     </template>
     <template #action>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px;">
         <n-button quaternary size="tiny" :disabled="wb.busy.value || !hasReadyProvider" @click="refreshModels">
-          ↻ 刷新模型列表
+          {{ wb.l('↻ 刷新模型列表', '↻ Refresh Models') }}
         </n-button>
         <n-button quaternary size="tiny" type="primary" @click="wb.openSettings('ai')">
-          管理渠道...
+          {{ wb.l('管理渠道...', 'Manage...') }}
         </n-button>
       </div>
     </template>
@@ -65,7 +69,11 @@ const selectedValue = computed(() => {
   return `${activeProviderId.value}::${data.model}`;
 });
 
-const placeholderText = computed(() => (hasReadyProvider.value ? '选择或输入模型 ID' : '去配置模型渠道'));
+const placeholderText = computed(() => (
+  hasReadyProvider.value
+    ? props.wb.l('选择或输入模型 ID', 'Select or type model ID')
+    : props.wb.l('去配置模型渠道', 'Configure AI provider')
+));
 
 const groupedOptions = computed(() => {
   return readyProviders.value.map(p => {
@@ -112,8 +120,10 @@ async function refreshModels() {
 
 <style scoped>
 .workspace-model-select {
-  min-width: 140px;
-  max-width: 192px;
+  width: 158px;
+  min-width: 118px;
+  max-width: 168px;
+  flex: 0 1 158px;
 }
 
 @media (max-width: 480px) {

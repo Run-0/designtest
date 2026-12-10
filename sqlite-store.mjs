@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS profiles (
   positioning TEXT NOT NULL,
   platform TEXT NOT NULL,
   tone TEXT NOT NULL,
+  writing_rules TEXT NOT NULL DEFAULT '',
   weekly_hours INTEGER NOT NULL,
   goal TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -233,14 +234,15 @@ function ensureUserAiGuardTx(db, userId, nowIso) {
 function writeFullStateTx(db, state, userId = 1) {
   const updatedAt = new Date().toISOString();
   db.prepare(`
-    INSERT INTO profiles (user_id, name, audience, positioning, platform, tone, weekly_hours, goal, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO profiles (user_id, name, audience, positioning, platform, tone, writing_rules, weekly_hours, goal, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       name = excluded.name,
       audience = excluded.audience,
       positioning = excluded.positioning,
       platform = excluded.platform,
       tone = excluded.tone,
+      writing_rules = excluded.writing_rules,
       weekly_hours = excluded.weekly_hours,
       goal = excluded.goal,
       updated_at = excluded.updated_at
@@ -251,6 +253,7 @@ function writeFullStateTx(db, state, userId = 1) {
     state.profile.positioning,
     state.profile.platform,
     state.profile.tone,
+    typeof state.profile.writingRules === 'string' ? state.profile.writingRules : '',
     state.profile.weeklyHours,
     state.profile.goal,
     updatedAt,
@@ -440,6 +443,7 @@ function readFullState(db, userId = 1) {
       positioning: profileRow.positioning,
       platform: profileRow.platform,
       tone: profileRow.tone,
+      writingRules: typeof profileRow.writing_rules === 'string' ? profileRow.writing_rules : '',
       weeklyHours: profileRow.weekly_hours,
       goal: profileRow.goal,
     },
@@ -700,6 +704,10 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
         const usageLogCols = new Set(instance.prepare('PRAGMA table_info(ai_usage_logs)').all().map(c => c.name));
         if (!usageLogCols.has('task_label')) {
           instance.exec('ALTER TABLE ai_usage_logs ADD COLUMN task_label TEXT');
+        }
+        const profileCols = new Set(instance.prepare('PRAGMA table_info(profiles)').all().map(c => c.name));
+        if (!profileCols.has('writing_rules')) {
+          instance.exec("ALTER TABLE profiles ADD COLUMN writing_rules TEXT NOT NULL DEFAULT ''");
         }
         instance.exec(INDEXES_V2_SQL);
         ensureLocalPlaceholderUserTx(instance, nowIso);
@@ -1080,6 +1088,19 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
         };
       });
     },
+    loginUserWithOtpTx({ email, nowIso, verifyOtpFn }) {
+      const conn = ensureOpen();
+      return runInTransaction(conn, () => {
+        const otp = verifyLatestOtpTx(conn, { email, purpose: 'login', nowIso, verifyFn: verifyOtpFn });
+        if (!otp.ok) return { ok: false, otpError: otp };
+
+        const user = conn.prepare("SELECT * FROM users WHERE email = ? AND status = 'active'").get(email);
+        if (!user) return { ok: false, reason: 'user_not_found' };
+
+        conn.prepare('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?').run(nowIso, nowIso, user.id);
+        return { ok: true, user: mapUserRow(conn.prepare('SELECT * FROM users WHERE id = ?').get(user.id)) };
+      });
+    },
     resetPasswordWithOtpTx({ email, newPasswordHash, nowIso, verifyOtpFn }) {
       const conn = ensureOpen();
       return runInTransaction(conn, () => {
@@ -1169,11 +1190,12 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
     getUserProvidersState(userId = 1) {
       const conn = ensureOpen();
       const rows = conn.prepare('SELECT * FROM user_providers WHERE user_id = ? ORDER BY rowid ASC').all(userId);
-      const metaRows = conn.prepare("SELECT key, value FROM user_meta WHERE user_id = ? AND key IN ('active_provider_id', 'active_model')").all(userId);
+      const metaRows = conn.prepare("SELECT key, value FROM user_meta WHERE user_id = ? AND key IN ('active_provider_id', 'active_model', 'deleted_preset_providers')").all(userId);
       const meta = Object.fromEntries(metaRows.map(r => [r.key, r.value]));
       return {
         activeProviderId: meta.active_provider_id || null,
         activeModel: meta.active_model || null,
+        deletedPresets: parseJsonColumn(meta.deleted_preset_providers, []),
         providers: rows.map(r => ({
           id: r.id,
           name: r.name,
@@ -1192,7 +1214,7 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
         })),
       };
     },
-    saveUserProviderStateTx(userId = 1, { activeProviderId, activeModel, entry }) {
+    saveUserProviderStateTx(userId = 1, { activeProviderId, activeModel, entry, deletedPresets = null }) {
       const conn = ensureOpen();
       const nowIso = new Date().toISOString();
       const serializedSelected = Array.isArray(entry.selectedModels) ? JSON.stringify(entry.selectedModels) : null;
@@ -1232,6 +1254,7 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
         const upsertMeta = conn.prepare('INSERT OR REPLACE INTO user_meta (user_id, key, value) VALUES (?, ?, ?)');
         if (activeProviderId) upsertMeta.run(userId, 'active_provider_id', activeProviderId);
         if (activeModel) upsertMeta.run(userId, 'active_model', activeModel);
+        if (Array.isArray(deletedPresets)) upsertMeta.run(userId, 'deleted_preset_providers', JSON.stringify(deletedPresets));
       });
     },
     setUserActiveModel(userId = 1, { activeProviderId, activeModel, models = null, selectedModels = undefined, providerId = null }) {
@@ -1254,13 +1277,24 @@ export function createSqliteStore({ dbFile, migrateFromJson = null, legacyBudget
         if (activeModel) upsertMeta.run(userId, 'active_model', activeModel);
       });
     },
-    deleteUserProvider(userId = 1, { id, activeProviderId, activeModel }) {
+    deleteUserProvider(userId = 1, { id, activeProviderId, activeModel, deletedPresets = null }) {
       const conn = ensureOpen();
       runInTransaction(conn, () => {
         conn.prepare('DELETE FROM user_providers WHERE user_id = ? AND id = ?').run(userId, id);
         const upsertMeta = conn.prepare('INSERT OR REPLACE INTO user_meta (user_id, key, value) VALUES (?, ?, ?)');
         if (activeProviderId) upsertMeta.run(userId, 'active_provider_id', activeProviderId);
         if (activeModel) upsertMeta.run(userId, 'active_model', activeModel);
+        if (Array.isArray(deletedPresets)) upsertMeta.run(userId, 'deleted_preset_providers', JSON.stringify(deletedPresets));
+      });
+    },
+    setUserDeletedPresets(userId = 1, deletedPresets = []) {
+      const conn = ensureOpen();
+      runInTransaction(conn, () => {
+        conn.prepare('INSERT OR REPLACE INTO user_meta (user_id, key, value) VALUES (?, ?, ?)').run(
+          userId,
+          'deleted_preset_providers',
+          JSON.stringify(Array.isArray(deletedPresets) ? deletedPresets : []),
+        );
       });
     },
     replaceAllUserProvidersTx(userId = 1, { activeProviderId, activeModel, entries }) {

@@ -1,15 +1,15 @@
 <template>
           <div id="settings-pane-archived">
             <div id="archived-list" class="ios-list">
-              <p v-if="!archivedItems.length" class="muted-label">暂无归档选题</p>
+              <p v-if="!archivedItems.length" class="muted-label">{{ wb.l('暂无归档选题', 'No archived items') }}</p>
               <div v-for="item in archivedItems" :key="item.id" class="ios-row">
                 <div class="ios-row-main">
                   <div class="ios-row-title">{{ item.title }}</div>
                   <div v-if="item.angle" class="ios-row-desc">{{ item.angle }}</div>
                 </div>
                 <div class="ios-row-meta">
-                  <n-button size="small" secondary :disabled="wb.busy.value" @click="unarchiveItem(item)">恢复</n-button>
-                  <n-button size="small" quaternary type="error" :disabled="wb.busy.value || item.status === 'published'" @click="deleteArchivedItem(item)">删除</n-button>
+                  <n-button size="small" secondary :disabled="wb.busy.value" @click="unarchiveItem(item)">{{ wb.l('恢复', 'Restore') }}</n-button>
+                  <n-button size="small" quaternary type="error" :disabled="wb.busy.value || item.status === 'published'" @click="deleteArchivedItem(item)">{{ wb.l('删除', 'Delete') }}</n-button>
                 </div>
               </div>
             </div>

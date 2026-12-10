@@ -55,10 +55,12 @@ test('multi_tenant HTTP 全流程：COOKIE_SECURE=auto、防抢注、JWT 撤销�
     ...secrets,
   });
 
+  const captchaTargets = new Map();
   const app = createApp({
     dbFile,
     config: multiConfig,
     onDevMail: entry => sentMails.push(entry),
+    onCaptchaCreated: info => captchaTargets.set(info.challengeId, info.targetX),
     async fetchImpl(url, init) {
       const target = new URL(url);
       if (target.pathname.endsWith('/user/balance')) {
@@ -134,18 +136,42 @@ test('multi_tenant HTTP 全流程：COOKIE_SECURE=auto、防抢注、JWT 撤销�
     return { status: res.status, text, json: jsonBody, setCookie };
   };
 
-  // 1. 未认证不能访问业务接口与旧独立页，health 不泄露模型连接详情
+  async function solveCaptcha() {
+    const ch = await req('/api/auth/captcha');
+    assert.equal(ch.status, 200);
+    assert.equal('targetX' in ch.json, false);
+    const targetX = captchaTargets.get(ch.json.challengeId);
+    assert.ok(Number.isFinite(targetX));
+    const trail = Array.from({ length: 11 }, (_, i) => [Number(((targetX * i) / 10).toFixed(1)), 300 + (i % 3), i * 32]);
+    const ver = await req('/api/auth/captcha/verify', {
+      method: 'POST',
+      body: { challengeId: ch.json.challengeId, offsetX: targetX, durationMs: 320, trail },
+    });
+    assert.equal(ver.status, 200);
+    assert.ok(ver.json.captchaToken);
+    return ver.json.captchaToken;
+  }
+
+  // 1. 未认证不能访问业务接口与旧独立页，health 不泄露模型连接详情，dev-captcha 默认关闭返回 404
   const health = await req('/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.json.authMode, 'multi_tenant');
   assert.equal('modelConnected' in health.json, false);
   assert.equal((await req('/api/state')).status, 401);
   assert.equal((await req('/connect.html')).status, 404);
+  assert.equal((await req('/api/auth/dev-captcha?id=any')).status, 404);
+
+  // 未通过人机验证直接调发码接口必须拦截 400
+  assert.equal((await req('/api/auth/send-code', { method: 'POST', body: { email: 'user2@example.com', purpose: 'register' } })).status, 400);
 
   // 2. 陌生人抢先用 HTTP (模拟局域网测试，无 X-Forwarded-Proto: https) 注册，必须省略 Secure 且不能抢到 id=1！
-  assert.equal((await req('/api/auth/send-code', { method: 'POST', body: { email: 'user2@example.com', purpose: 'register' } })).status, 200);
-  // 同邮箱 60 秒冷却校验
-  assert.equal((await req('/api/auth/send-code', { method: 'POST', body: { email: 'user2@example.com', purpose: 'register' } })).status, 429);
+  const capUser2 = await solveCaptcha();
+  assert.equal((await req('/api/auth/send-code', { method: 'POST', body: { email: 'user2@example.com', purpose: 'register', captchaToken: capUser2 } })).status, 200);
+  // 同一张人机令牌严禁重放
+  assert.equal((await req('/api/auth/send-code', { method: 'POST', body: { email: 'user2@example.com', purpose: 'register', captchaToken: capUser2 } })).status, 400);
+  // 拿新令牌也仍受同邮箱 60 秒冷却校验
+  const capUser2Again = await solveCaptcha();
+  assert.equal((await req('/api/auth/send-code', { method: 'POST', body: { email: 'user2@example.com', purpose: 'register', captchaToken: capUser2Again } })).status, 429);
 
   const user2Code = sentMails.find(m => m.to === 'user2@example.com').code;
   const reg2 = await req('/api/auth/register', {
@@ -165,7 +191,8 @@ test('multi_tenant HTTP 全流程：COOKIE_SECURE=auto、防抢注、JWT 撤销�
   assert.equal(state2.json.sources.some(s => s.title === '站长本地旧资料'), false, '二号用户绝不能看到站长旧资料');
 
   // 3. 站长通过 HTTPS 代理（X-Forwarded-Proto: https）注册 ADMIN_EMAIL，必须附带 Secure 并认领 id=1 旧资料！
-  assert.equal((await req('/api/auth/send-code', { method: 'POST', body: { email: 'owner@example.com', purpose: 'register' } })).status, 200);
+  const capOwner = await solveCaptcha();
+  assert.equal((await req('/api/auth/send-code', { method: 'POST', body: { email: 'owner@example.com', purpose: 'register', captchaToken: capOwner } })).status, 200);
   const ownerCode = sentMails.find(m => m.to === 'owner@example.com').code;
   const reg1 = await req('/api/auth/register', {
     method: 'POST',
@@ -283,4 +310,43 @@ test('multi_tenant HTTP 全流程：COOKIE_SECURE=auto、防抢注、JWT 撤销�
   assert.equal(plan2.status, 200);
   const export1 = await req('/api/export', { token: reg1.json.accessToken });
   assert.equal(export1.json.items.some(i => i.title === '二号专属选题'), false);
+
+  // 8. 邮箱验证码免密快捷登录（未注册拦截 404 -> 已注册发码 -> 错码拒绝 -> 正码登录签发 Cookie -> 同码重放拦截）
+  const capUnknown = await solveCaptcha();
+  const unknownLoginCode = await req('/api/auth/send-code', {
+    method: 'POST',
+    body: { email: 'ghost@163.com', purpose: 'login', captchaToken: capUnknown },
+  });
+  assert.equal(unknownLoginCode.status, 404);
+
+  const capLogin2 = await solveCaptcha();
+  const sendLoginCode = await req('/api/auth/send-code', {
+    method: 'POST',
+    body: { email: 'user2@example.com', purpose: 'login', captchaToken: capLogin2 },
+  });
+  assert.equal(sendLoginCode.status, 200);
+  const loginOtp = sentMails.filter(m => m.to === 'user2@example.com' && m.purpose === 'login').at(-1)?.code;
+  assert.match(loginOtp, /^\d{6}$/);
+
+  const wrongOtpRes = await req('/api/auth/login-code', {
+    method: 'POST',
+    body: { email: 'user2@example.com', code: loginOtp === '000000' ? '111111' : '000000' },
+  });
+  assert.equal(wrongOtpRes.status, 400);
+
+  const okOtpLogin = await req('/api/auth/login-code', {
+    method: 'POST',
+    body: { email: 'user2@example.com', code: loginOtp },
+  });
+  assert.equal(okOtpLogin.status, 200);
+  assert.ok(okOtpLogin.json.accessToken);
+  assert.ok(okOtpLogin.setCookie?.includes('sw_refresh='));
+  assert.equal((await req('/api/state', { token: okOtpLogin.json.accessToken })).status, 200);
+
+  // 单次消费防重放
+  const replayOtpLogin = await req('/api/auth/login-code', {
+    method: 'POST',
+    body: { email: 'user2@example.com', code: loginOtp },
+  });
+  assert.equal(replayOtpLogin.status, 400);
 });

@@ -1,21 +1,21 @@
 <template>
   <section id="page-idea" class="page-shell" aria-labelledby="idea-title">
     <div class="ios-header-row">
-      <n-tabs type="segment" :value="'idea'" style="max-width:160px;">
-        <n-tab name="idea">评估新想法</n-tab>
+      <n-tabs type="segment" :value="'idea'" style="max-width:180px;">
+        <n-tab name="idea">{{ wb.l('评估新想法', 'Evaluate Idea') }}</n-tab>
       </n-tabs>
     </div>
 
     <div class="ios-card">
-      <h1 id="idea-title" class="sr-only" tabindex="-1">评估新想法</h1>
+      <h1 id="idea-title" class="sr-only" tabindex="-1">{{ wb.l('评估新想法', 'Evaluate Idea') }}</h1>
 
       <div style="display:flex;flex-direction:column;gap:8px;">
-        <label for="idea-input" style="font-size:14px;font-weight:600;">写下一句突发想法</label>
+        <label for="idea-input" style="font-size:14px;font-weight:600;">{{ wb.l('写下一句突发想法', 'Describe a New Idea') }}</label>
         <n-input
           v-model:value="ideaText"
           type="textarea"
           :rows="5"
-          placeholder="输入一句想写的内容想法"
+          :placeholder="wb.l('输入一句想写的内容想法', 'Write a short content idea to evaluate')"
           :input-props="{ id: 'idea-input', maxlength: 300 }"
           :disabled="wb.busy.value"
         />
@@ -24,7 +24,9 @@
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <ModelSelector id="idea-model-selector" :wb="wb" size="medium" />
         <n-button id="diagnose-idea-btn" type="primary" :loading="wb.aiTask.active && wb.aiTask.page === 'idea'" :disabled="wb.busy.value || wb.aiTask.active" @click="diagnose">
-          {{ (wb.aiTask.active && wb.aiTask.page === 'idea') ? `正在评估 (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : 'AI 诊断与评估' }}
+          {{ (wb.aiTask.active && wb.aiTask.page === 'idea')
+            ? wb.l(`正在评估 (${wb.formatElapsed(wb.aiTask.elapsedSec)})`, `Evaluating (${wb.formatElapsed(wb.aiTask.elapsedSec)})`)
+            : wb.l('AI 诊断与评估', 'Evaluate with AI') }}
         </n-button>
       </div>
 
@@ -42,7 +44,7 @@
 
       <div v-if="diagnosis" id="idea-diagnosis-result" class="ios-inset-panel">
         <div class="ios-header-row">
-          <strong style="font-size:15px;">诊断建议</strong>
+          <strong style="font-size:15px;">{{ wb.l('诊断建议', 'Evaluation') }}</strong>
           <n-tag id="idea-fit-badge" :type="fitBadge.type" size="small" round>{{ fitBadge.label }}</n-tag>
         </div>
         <p id="idea-fit-reason" style="font-size:14px;color:var(--text-primary);line-height:1.65;">{{ diagnosis.fitReason }}</p>
@@ -55,7 +57,7 @@
 
         <div>
           <n-button id="adopt-diagnosed-idea-btn" type="primary" size="small" :disabled="wb.busy.value" @click="adoptIdea">
-            采纳加入待写选题
+            {{ wb.l('采纳加入待写选题', 'Add to Topic Queue') }}
           </n-button>
         </div>
       </div>
@@ -79,9 +81,9 @@ const diagnosis = ref(null);
 
 const fitBadge = computed(() => {
   const map = {
-    recommended: { label: '契合推荐', type: 'success' },
-    needs_materials: { label: '缺少资料', type: 'warning' },
-    off_topic: { label: '偏离定位', type: 'error' },
+    recommended: { label: props.wb.l('契合推荐', 'Good Fit'), type: 'success' },
+    needs_materials: { label: props.wb.l('缺少资料', 'Needs Sources'), type: 'warning' },
+    off_topic: { label: props.wb.l('偏离定位', 'Off Topic'), type: 'error' },
   };
   return map[diagnosis.value?.fit] || map.recommended;
 });

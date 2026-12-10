@@ -568,82 +568,9 @@ test('流式 SSE：chat({ onDelta }) 逐块回调文本并正确计入用量，�
   assert.equal(logs[0].taskLabel, 'AI 资料起草');
 });
 
-test('chatVision：拒绝纯文本模型与超 1.5MB 大图，视觉模型正常识图且不在运行记录中存图片原数据', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'ai-vision-ocr-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const calls = [];
-  const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-
-  const client = createAiClient({
-    directory,
-    clock: () => NOW,
-    protect: v => `ENC:${v}`,
-    unprotect: v => v.replace(/^ENC:/, ''),
-    fetchImpl: async (url, options = {}) => {
-      const parsed = new URL(url);
-      if (parsed.pathname.endsWith('/chat/completions')) {
-        calls.push(JSON.parse(options.body));
-        return response({
-          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '已知定积分 $\\int_0^1 x^2 dx = 1/3$' } }],
-          usage: { prompt_tokens: 420, completion_tokens: 28, total_tokens: 448 },
-        });
-      }
-      return response({}, 404);
-    },
-  });
-
-  // 1) DeepSeek 文本模型在发网前即拦截并提示切视觉模型
-  await client.saveProvider({
-    id: 'DeepSeek',
-    baseUrl: 'https://api.deepseek.com',
-    apiKey: 'sk-deepseek-text-only-0001',
-    activate: true,
-    syncModels: false,
-    models: ['deepseek-flash'],
-  });
-  const visionMessages = [
-    { role: 'system', content: '转写图片文字与公式' },
-    { role: 'user', content: [{ type: 'text', text: '请识别' }, { type: 'image_url', image_url: { url: TINY_PNG } }] },
-  ];
-  await assert.rejects(() => client.chatVision(visionMessages), /不支持看图/);
-  assert.equal(calls.length, 0);
-
-  // 2) 切换到支持视觉的 Qwen VL 模型
-  await client.saveProvider({
-    id: 'Qwen',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    apiKey: 'sk-qwen-vl-test-00000001',
-    activate: true,
-    syncModels: false,
-    models: ['qwen-vl-max'],
-  });
-
-  // 超过 1.5 MB 图片在发网前被拒绝
-  const hugeImg = `data:image/jpeg;base64,${'A'.repeat(2_100_000)}`;
-  await assert.rejects(
-    () => client.chatVision([
-      { role: 'system', content: '转写' },
-      { role: 'user', content: [{ type: 'text', text: '识别' }, { type: 'image_url', image_url: { url: hugeImg } }] },
-    ]),
-    /1\.5 MB/,
-  );
-  assert.equal(calls.length, 0);
-
-  // 合法图片正常识图并记入运行记录
-  const res = await client.chatVision(visionMessages, { taskLabel: '图片/PDF 识图' });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].max_tokens, 1600);
-  assert.match(res.message.content, /\\int_0\^1/);
-  const logs = client.listUsageLogs({ limit: 5 }).logs;
-  assert.equal(logs[0].taskLabel, '图片/PDF 识图');
-  assert.equal(logs[0].totalTokens, 448);
-  assert.equal(JSON.stringify(logs).includes('iVBORw0KGgo'), false, '运行记录不得存储 base64 图片原文');
-});
-
 test('错误原因透传：HTTP 429 透传服务商错误码与原因并脱敏密钥，写入运行记录', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'ai-429-detail-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
   const client = createAiClient({
     directory,
@@ -674,14 +601,14 @@ test('错误原因透传：HTTP 429 透传服务商错误码与原因并脱敏�
     apiKey: 'zhipu-test-key-00000001',
     activate: true,
     syncModels: false,
-    models: ['glm-4.6v-flash'],
+    models: ['glm-4-flash'],
   });
 
   await assert.rejects(
-    () => client.chatVision([
-      { role: 'system', content: '转写' },
-      { role: 'user', content: [{ type: 'text', text: '识别' }, { type: 'image_url', image_url: { url: TINY_PNG } }] },
-    ]),
+    () => client.chat([
+      { role: 'system', content: '你是内容助手' },
+      { role: 'user', content: '请生成一条选题建议' },
+    ], { taskLabel: 'AI 生成选题' }),
     err => {
       assert.match(err.message, /HTTP 429/);
       assert.match(err.message, /\[1113\]/);
@@ -693,4 +620,96 @@ test('错误原因透传：HTTP 429 透传服务商错误码与原因并脱敏�
   const logs = client.listUsageLogs({ limit: 5 }).logs;
   assert.equal(logs[0].status, 'failed');
   assert.match(logs[0].errorMessage, /\[1113\]/);
+});
+
+test('模型列表维护：删除渠道中的单个模型后同步更新可见列表并自动切换当前激活模型', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'ai-delete-model-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const client = createAiClient({
+    directory,
+    clock: () => NOW,
+    protect: v => `ENC:${v}`,
+    unprotect: v => v.replace(/^ENC:/, ''),
+    fetchImpl: async () => response({}, 404),
+  });
+
+  await client.saveProvider({
+    id: 'MiMo',
+    baseUrl: 'https://api.xiaomimimo.com/v1',
+    apiKey: 'sk-mimo-delete-test-0001',
+    activate: true,
+    syncModels: false,
+    models: ['mimo-v2.6-flash', 'mimo-typo-bad', 'mimo-v2.6-pro'],
+    selectedModels: ['mimo-v2.6-flash', 'mimo-typo-bad'],
+  });
+  await client.setActiveModel({ providerId: 'MiMo', model: 'mimo-typo-bad' });
+  assert.equal(client.status().model, 'mimo-typo-bad');
+
+  // 删除当前激活的错拼模型 mimo-typo-bad
+  await client.saveProvider({
+    id: 'MiMo',
+    baseUrl: 'https://api.xiaomimimo.com/v1',
+    syncModels: false,
+    models: ['mimo-v2.6-flash', 'mimo-v2.6-pro'],
+    selectedModels: ['mimo-v2.6-flash'],
+  });
+
+  const st = client.status();
+  const mimo = st.providers.find(p => p.id === 'MiMo');
+  assert.deepEqual(mimo.models, ['mimo-v2.6-flash', 'mimo-v2.6-pro']);
+  assert.deepEqual(mimo.visibleModels, ['mimo-v2.6-flash']);
+  assert.equal(st.model, 'mimo-v2.6-flash', '删除当前激活模型后应自动切到剩余可见模型');
+});
+
+test('内置供应商支持彻底删除（同步清空 API Key 且持久化），重新添加后须重填密钥', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'ai-delete-preset-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const opts = {
+    directory,
+    clock: () => NOW,
+    protect: v => `ENC:${v}`,
+    unprotect: v => v.replace(/^ENC:/, ''),
+    fetchImpl: async () => response({}, 404),
+  };
+  const client = createAiClient(opts);
+
+  await client.saveProvider({
+    id: 'MiMo',
+    baseUrl: 'https://api.xiaomimimo.com/v1',
+    apiKey: 'sk-mimo-keep-0001',
+    activate: true,
+    syncModels: false,
+    models: ['mimo-v2.6-flash'],
+  });
+  await client.saveProvider({
+    id: 'Zhipu',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    apiKey: 'zhipu-secret-to-wipe-0001',
+    activate: true,
+    syncModels: false,
+    models: ['glm-4.6v-flash'],
+  });
+  assert.equal(client.status().providerId, 'Zhipu');
+
+  // 删除内置渠道 Zhipu：从 providers 消失、进 deletedPresets、自动切回 MiMo、且磁盘文件不再含旧密文
+  const afterDelete = client.clearProviderOrDelete({ id: 'Zhipu', action: 'delete' });
+  assert.equal(afterDelete.providers.some(p => p.id === 'Zhipu'), false);
+  assert.equal(afterDelete.deletedPresets.some(p => p.id === 'Zhipu'), true);
+  assert.equal(afterDelete.providerId, 'MiMo');
+
+  const rawSaved = readFileSync(join(directory, 'ai-providers.dpapi.json'), 'utf8');
+  assert.equal(rawSaved.includes('zhipu-secret-to-wipe'), false, '删除渠道后磁盘文件不得残留旧 API Key');
+
+  // 重启重新加载依然不出现已删除的 Zhipu
+  const reloaded = createAiClient(opts);
+  assert.equal(reloaded.status().providers.some(p => p.id === 'Zhipu'), false);
+  assert.equal(reloaded.status().deletedPresets.some(p => p.id === 'Zhipu'), true);
+
+  // 重新添加预设 Zhipu：只作为空白未配置渠道恢复，无旧密钥，必须重填
+  const restored = reloaded.clearProviderOrDelete({ id: 'Zhipu', action: 'restore' });
+  const zhipuBack = restored.providers.find(p => p.id === 'Zhipu');
+  assert.ok(zhipuBack);
+  assert.equal(zhipuBack.hasKey, false);
+  assert.equal(zhipuBack.keyHint, '');
+  assert.equal(restored.deletedPresets.some(p => p.id === 'Zhipu'), false);
 });

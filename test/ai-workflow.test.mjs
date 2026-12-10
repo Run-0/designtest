@@ -1082,12 +1082,42 @@ test('refineAiDraft：按指令局部微调正文、传入 taskLabel 与绑定�
   assert.equal(f.chats[0].taskLabel, undefined, 'taskLabel 不应发往外部模型请求体');
   const logs = f.ai.listUsageLogs({ limit: 5 }).logs;
   assert.equal(logs[0]?.taskLabel, 'AI 局部微调');
-  const userPayload = JSON.parse(f.chats[0].messages[1].content);
-  assert.equal(userPayload.userInstruction, '开头更有悬念');
-  assert.ok(userPayload.referenceAnchors.length >= 1);
+  const userPrompt = f.chats[0].messages[1].content;
+  assert.match(userPrompt, /<instruction>\n开头更有悬念\n<\/instruction>/);
+  assert.match(userPrompt, /<facts_anchor>/);
+  assert.match(userPrompt, /<current_draft>/);
+
+  // 划选局部改写模式：只发送选中片段及上下文，流式替换并无损拼回正文
+  const targetSegment = '其实只要用区间再现把上下限相加，就能把分子的 x 消掉';
+  const start = item.body.indexOf(targetSegment);
+  const end = start + targetSegment.length;
+  f.replies = [
+    JSON.stringify({
+      status: 'refined',
+      replacement: '记住这个秒杀口诀：上下限相加做区间再现，分子前的 x 瞬间消干净',
+      changeSummary: '把核心步骤改写成更有记忆点的秒杀口诀',
+    }),
+  ];
+  const selRes = await refineAiDraft(f.ai, f.state, item, {
+    instruction: '把选中这句改成更有记忆点的口诀',
+    selection: { start, end, text: targetSegment },
+  });
+  assert.equal(selRes.mode, 'selection');
+  assert.equal(selRes.title, item.title);
+  assert.ok(selRes.body.includes('记住这个秒杀口诀：上下限相加做区间再现，分子前的 x 瞬间消干净'));
+  assert.equal(selRes.body.startsWith(item.body.slice(0, start)), true, '选中段之前的正文必须一字不动');
+  assert.equal(selRes.body.endsWith(item.body.slice(end)), true, '选中段之后的正文必须一字不动');
+  const selPrompt = f.chats[1].messages[1].content;
+  assert.match(selPrompt, /<selected_text>\n其实只要用区间再现把上下限相加，就能把分子的 x 消掉\n<\/selected_text>/);
+
+  // 选中片段与正文不一致时在调模型前安全拦截
+  await assert.rejects(
+    () => refineAiDraft(f.ai, f.state, item, { instruction: '重写', selection: { start: 0, end: 6, text: '不存在的句子' } }),
+    /已不一致/,
+  );
 
   // 模型返回截断或非法的 status 时拒绝
-  f.replies = [JSON.stringify({ status: 'draft', title: '错误状态', body: BODY, changeSummary: '无' })];
+  f.replies = [JSON.stringify({ status: 'draft', title: '错误状态', body: '正文'.repeat(30), changeSummary: '无' })];
   await assert.rejects(() => refineAiDraft(f.ai, f.state, item, { instruction: '语气更接地气' }), /返回结构无效/);
 });
 
@@ -1106,4 +1136,44 @@ test('extractPartialJsonStringFields：增量解析未闭合 JSON 的顶层标�
     title: '外层标题',
     body: '外层正文',
   });
+});
+
+test('generateAiDraft 与 refineAiDraft：真实透传发布平台与选填写作要求与禁忌（留空时不发送）', async t => {
+  const f = await fixture(t);
+  f.state.profile.platform = 'B站';
+  f.state.profile.writingRules = '固定按【原题/思路/答案】三段排版，禁止使用夸张网络热词。';
+  f.state.sources = [
+    { id: 'gd-1', title: '定积分技巧', content: '区间再现把分子前乘积因子 x 消去，再直接凑微分。', kind: 'user' },
+  ];
+  f.item = {
+    id: 'item-wr',
+    title: '区间再现消去 x',
+    angle: '用区间再现一步化简定积分',
+    status: 'idea',
+    body: '',
+    sourceIds: ['gd-1'],
+  };
+  f.replies = [JSON.stringify({ ...draft(), usedSourceIds: ['gd-1'] })];
+
+  await generateAiDraft(f.ai, f.state, f.item);
+  const draftPayload = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(draftPayload.platform, 'B站');
+  assert.equal(draftPayload.writingRules, '固定按【原题/思路/答案】三段排版，禁止使用夸张网络热词。');
+
+  // 留空时不发送 writingRules 字段
+  f.state.profile.writingRules = '';
+  f.replies = [JSON.stringify({ ...draft(), usedSourceIds: ['gd-1'] })];
+  await generateAiDraft(f.ai, f.state, f.item);
+  const emptyPayload = JSON.parse(f.chats[1].messages[1].content);
+  assert.equal(emptyPayload.platform, 'B站');
+  assert.equal(Object.hasOwn(emptyPayload, 'writingRules'), false);
+
+  // 局部微调也应透传 platform 与 writingRules（XML 结构化提示词）
+  f.state.profile.writingRules = '控制在 300 字以内';
+  const BODY = '先通过区间再现把分子前面的 x 消掉，再直接凑微分得到 arctan 型基础积分，全程不需要展开复杂分部运算，考场直接秒解。';
+  f.replies = [JSON.stringify({ status: 'refined', title: '区间再现秒解', body: BODY, changeSummary: '按字数上限精简' })];
+  await refineAiDraft(f.ai, f.state, { ...f.item, body: BODY }, { instruction: '精简开头' });
+  const refinePrompt = f.chats[2].messages[1].content;
+  assert.match(refinePrompt, /发布平台：B站/);
+  assert.match(refinePrompt, /写作要求与禁忌：控制在 300 字以内/);
 });

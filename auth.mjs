@@ -13,6 +13,7 @@ import {
   verifyJwt,
 } from './crypto-creds.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
+import { createSliderCaptchaService } from './captcha.mjs';
 
 const ACCESS_TTL_SECONDS = 15 * 60;
 const REFRESH_TTL_SECONDS = 14 * 24 * 60 * 60;
@@ -91,8 +92,30 @@ export function createAuthService({
   mailer,
   config,
   clock = () => Date.now(),
+  captchaService = null,
+  onCaptchaCreated = null,
 }) {
   const limiter = createRateLimiter({ now: clock });
+  const captcha = captchaService ?? createSliderCaptchaService({
+    secret: config.emailOtpSecret,
+    clock,
+    limiter,
+    onChallengeCreated: onCaptchaCreated,
+  });
+
+  function createCaptchaChallenge(req) {
+    const ip = getClientIp(req, config);
+    return captcha.createChallenge(ip);
+  }
+
+  function verifyCaptchaChallenge(req, input) {
+    const ip = getClientIp(req, config);
+    return captcha.verifyChallenge(ip, input);
+  }
+
+  function peekCaptchaTarget(challengeId) {
+    return captcha.peekChallengeTarget(challengeId);
+  }
 
   function issueSession(user, req) {
     const nowMs = clock();
@@ -151,12 +174,13 @@ export function createAuthService({
   }
 
   async function sendCode(req, input) {
-    assertAllowedKeys(input, ['email', 'purpose'], '发送验证码请求参数无效。');
+    assertAllowedKeys(input, ['email', 'purpose', 'captchaToken'], '发送验证码请求参数无效。');
     const email = normalizeEmail(input.email);
-    const purpose = input.purpose === 'reset_password' ? 'reset_password' : input.purpose === 'register' ? 'register' : '';
-    if (!purpose) throw new InputError('验证码用途须为 register 或 reset_password。');
+    const purpose = ['register', 'reset_password', 'login'].includes(input.purpose) ? input.purpose : '';
+    if (!purpose) throw new InputError('验证码用途须为 register、login 或 reset_password。');
 
     const ip = getClientIp(req, config);
+    captcha.consumeToken(ip, input.captchaToken);
     limiter.consumeWindow('otp-email-cooldown', `${purpose}:${email}`, {
       limit: 1,
       windowMs: 60_000,
@@ -172,6 +196,13 @@ export function createAuthService({
       const existing = authStore.findUserByEmail(email);
       if (existing && existing.status !== 'legacy_unclaimed') {
         throw new InputError('该邮箱已注册，请直接登录或使用找回密码。', 409);
+      }
+    }
+
+    if (purpose === 'login') {
+      const user = authStore.findUserByEmail(email);
+      if (!user || user.status !== 'active') {
+        throw new InputError('该邮箱尚未注册，请先切换到「邮箱注册」完成账号注册。', 404);
       }
     }
 
@@ -259,6 +290,35 @@ export function createAuthService({
     limiter.clearFailures('login-fail-email', email);
     authStore.touchUserLogin(user.id, new Date(clock()).toISOString());
     return issueSession(user, req);
+  }
+
+  async function loginWithCode(req, input) {
+    assertAllowedKeys(input, ['email', 'code'], '验证码登录请求参数无效。');
+    const email = normalizeEmail(input.email);
+    const code = typeof input.code === 'string' ? input.code.trim() : '';
+    if (!/^\d{6}$/.test(code)) throw new InputError('请输入 6 位数字验证码。');
+
+    const ip = getClientIp(req, config);
+    limiter.consumeWindow('otp-verify-ip', ip, {
+      limit: 25,
+      windowMs: 60_000,
+      message: '当前操作过于频繁',
+    });
+    limiter.assertNotLocked('login-fail-email', email, '连续登录失败次数过多，请稍后再试');
+
+    const nowIso = new Date(clock()).toISOString();
+    const result = authStore.loginUserWithOtpTx({
+      email,
+      nowIso,
+      verifyOtpFn: expectedHex => verifyOtpCode(config.emailOtpSecret, email, 'login', code, expectedHex),
+    });
+    if (!result.ok) {
+      if (result.otpError) throw otpErrorToMessage(result.otpError);
+      throw new InputError('该邮箱尚未注册，请先切换到「邮箱注册」完成账号注册。', 404);
+    }
+
+    limiter.clearFailures('login-fail-email', email);
+    return issueSession(result.user, req);
   }
 
   function refresh(req) {
@@ -385,9 +445,13 @@ export function createAuthService({
 
   return {
     authenticateRequest,
+    createCaptchaChallenge,
+    verifyCaptchaChallenge,
+    peekCaptchaTarget,
     sendCode,
     register,
     login,
+    loginWithCode,
     refresh,
     logout,
     resetPassword,

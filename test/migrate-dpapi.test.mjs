@@ -43,6 +43,7 @@ test('migrateDpapiProvidersToSqlite：将模拟 DPAPI 多渠道凭据与遗留 D
         keyHint: 'sk-de••••••cdef',
         verifiedAt: '2026-12-04T10:00:00Z',
         models: ['deepseek-chat', 'deepseek-reasoner'],
+        selectedModels: ['deepseek-chat'],
       },
       {
         id: 'custom-1',
@@ -75,6 +76,7 @@ test('migrateDpapiProvidersToSqlite：将模拟 DPAPI 多渠道凭据与遗留 D
   const dsRow = dbProviders.providers.find(p => p.id === 'DeepSeek');
   const customRow = dbProviders.providers.find(p => p.id === 'custom-1');
   assert.equal(decryptSecret(dsRow.encryptedKey, masterKey, { userId: 1, providerId: 'DeepSeek' }), 'sk-deepseek-real-1234567890abcdef');
+  assert.deepEqual(dsRow.selectedModels, ['deepseek-chat']);
   assert.equal(decryptSecret(customRow.encryptedKey, masterKey, { userId: 1, providerId: 'custom-1' }), 'sk-proxy-real-abcdef1234567890');
 
   // 重复执行保持幂等不报错、不重复插入
