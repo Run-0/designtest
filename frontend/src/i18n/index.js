@@ -12,6 +12,7 @@ export const PAGE_NAMES_EN = {
   planning: 'Topic Queue',
   idea: 'Evaluate Idea',
   studio: 'Writing Studio',
+  video: 'Video Studio',
   sources: 'Knowledge Base',
   publish: 'Publishing',
   report: 'Analytics',

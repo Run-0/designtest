@@ -101,6 +101,24 @@
         <template #trigger>
           <button
             class="nav-link top-link"
+            :class="{ active: activePage === 'video' }"
+            :aria-current="activePage === 'video' ? 'page' : undefined"
+            :aria-label="l('视频制作', 'Video Studio')"
+            data-page="video"
+            type="button"
+            @click="$emit('navigate', 'video')"
+          >
+            <AppIcon name="video" />
+            <span class="nav-label">{{ l('视频制作', 'Video Studio') }}</span>
+          </button>
+        </template>
+        {{ l('视频制作', 'Video Studio') }}
+      </n-tooltip>
+
+      <n-tooltip placement="right" :disabled="!collapsed" :delay="60" :duration="80">
+        <template #trigger>
+          <button
+            class="nav-link top-link"
             :class="{ active: activePage === 'sources' }"
             :aria-current="activePage === 'sources' ? 'page' : undefined"
             :aria-label="l('知识库', 'Knowledge Base')"

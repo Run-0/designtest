@@ -333,6 +333,7 @@ export const PAGE_NAMES = {
   planning: '待写选题',
   idea: '评估新想法',
   studio: '创作空间',
+  video: '视频制作',
   sources: '知识库',
   publish: '发布管理',
   report: '数据复盘',

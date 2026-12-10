@@ -830,6 +830,10 @@ h1, h2, h3, p, ul, ol {
   padding: var(--main-pad);
 }
 
+.main-content.main-content--flush {
+  padding: 14px 16px;
+}
+
 .page-shell {
   width: 100%;
   max-width: var(--page-max-w);

@@ -7,13 +7,13 @@ import {
 } from './workflow-rag.mjs';
 import {
   extractPartialJsonStringFields, verifyDraftAgainstSources, diagnosePerformanceWithAi,
-  refineAiDraft,
+  refineAiDraft, generateVideoStoryboard,
 } from './workflow-analysis.mjs';
 
 export {
   analyzePlanningContext, reciprocalRankFusion, selectMaterials, chunkSource, retrieveChunks,
   extractPartialJsonStringFields, verifyDraftAgainstSources, diagnosePerformanceWithAi,
-  refineAiDraft,
+  refineAiDraft, generateVideoStoryboard,
 };
 
 // 两步协议（都使用结构化 JSON，而不是原生函数调用）：

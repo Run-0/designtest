@@ -624,6 +624,10 @@ const PAGE_SCRIPT = String.raw`async () => {
     await waitFor(() => shown($('#editor-empty')) && shown($('#resume-draft-btn')), '点击腾空退出应清空创作空间并保留继续写入口');
     $('#resume-draft-btn').click();
     await waitFor(() => shown($('#editor-content')) && $('#editor-body').value.includes('必须完成'), '点击继续写应恢复草稿');
+    // 确认创作空间已移除旧的第 3 个视频页签，改为侧边栏独立「视频制作」页
+    if ($('[data-studio-tab="video"]')) {
+      throw new Error('创作空间不应再保留旧的生成短视频页签');
+    }
     $('[data-studio-tab="check"]').click();
     await waitFor(() => shown($('#studio-tab-check')), '核验与确认页签未打开');
     if (!$('#ai-verify-toggle') || !$('#ai-verify-toggle').disabled) throw new Error('AI 未配置时对照核查开关应禁用');
@@ -641,6 +645,30 @@ const PAGE_SCRIPT = String.raw`async () => {
     $('#approve-form').requestSubmit();
     await waitIdle();
     await waitFor(() => shown($('#go-publish-btn')), '确认后未出现前往待发布按钮');
+  });
+
+  await step('验证侧边栏独立「视频制作」三栏剪辑台与真声/倍速/黑白背景/字幕控件', async () => {
+    await go('video');
+    await waitFor(
+      () => shown($('#page-video')) && document.querySelectorAll('#video-scenes-list .vp-scene-card').length >= 2,
+      '独立视频制作页未自动完成本地分镜',
+    );
+    if (document.querySelectorAll('#video-timeline-track .vp-track-clip').length < 2) {
+      throw new Error('底部镜头轨道条未渲染对应镜头块');
+    }
+    if (document.querySelectorAll('#video-quick-theme [data-theme]').length !== 2) {
+      throw new Error('视频背景预设应精简为深黑/纯白 2 项');
+    }
+    if (document.querySelectorAll('#video-subtitle-style-grid [data-subtitle-style]').length !== 8) {
+      throw new Error('字幕风格网格应展示 8 种样式');
+    }
+    if (!$('#video-subtitle-size-slider') || !document.querySelector('.vp-scene-speed-slider') || !$('#video-export-mp4-btn') || !$('#video-preview-play-btn')) {
+      throw new Error('缺少字幕字号滑块、单幕倍速滑块、预览播放或导出 MP4 按钮');
+    }
+    $('[data-inspector-tab="voice"]').click();
+    await waitFor(() => shown($('#video-voice-select')) && shown($('#video-upload-my-voice-btn')) && shown($('#video-record-my-voice-btn')), '配音属性页缺少 AI 声线或真声导入/录音按钮');
+    $('[data-inspector-tab="bg"]').click();
+    await waitFor(() => document.querySelectorAll('#video-theme-grid [data-theme-card]').length === 2, '背景属性页应只保留黑白两张色卡');
   });
 
   await step('登记发布网址并验证创作空间不再残留已发布文章', async () => {

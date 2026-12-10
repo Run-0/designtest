@@ -12,7 +12,8 @@ import {
   DEFAULT_DAILY_LIMIT_CNY,
   buildPresetProvidersList,
 } from './ai-client.mjs';
-import { generateAiDraft, refineAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources, diagnosePerformanceWithAi } from './ai-workflow.mjs';
+import { generateAiDraft, refineAiDraft, generateAiPlan, evaluateInspiration, verifyDraftAgainstSources, diagnosePerformanceWithAi, generateVideoStoryboard } from './ai-workflow.mjs';
+import { VOICE_PRESETS, synthesizeSpeech, buildLocalStoryboard } from './video-tts.mjs';
 import { extractDocumentSource } from './document-importer.mjs';
 import { extractMetricsFromInput, matchImportedMetricRows } from './metrics-importer.mjs';
 import { createJsonStore, validStoredState } from './store.mjs';
@@ -170,6 +171,7 @@ export function createApp({
   onDevMail = null,
   onCaptchaCreated = null,
   fetchImpl = null,
+  ttsSynthesizer = synthesizeSpeech,
 } = {}) {
   const runtimeConfig = config ?? loadRuntimeConfig(env ?? {}, { rootDir: ROOT, loadDotEnv: false });
   const activeStore = resolveStore({ store, dataFile, dbFile, env: env ?? {} });
@@ -304,12 +306,25 @@ export function createApp({
     return result;
   };
 
+  // 免费 TTS 轻量防刷（每用户每 5 分钟最多 45 次单幕合成，正常多幕批量合成完全宽裕）
+  const ttsRateBuckets = new Map();
+  function checkTtsRateLimit(key) {
+    const nowMs = Date.now();
+    const windowMs = 5 * 60 * 1000;
+    const prev = (ttsRateBuckets.get(key) || []).filter(t => nowMs - t < windowMs);
+    if (prev.length >= 45) {
+      throw new InputError('短时间内合成语音次数较多，请稍等片刻再试。', 429);
+    }
+    prev.push(nowMs);
+    ttsRateBuckets.set(key, prev);
+  }
+
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     try {
       if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//')) {
         throw new InputError('请求路径无效。', 400);
@@ -854,6 +869,61 @@ export function createApp({
               }
               throw error;
             }
+          });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/tts/voices') {
+          return json(res, 200, { voices: VOICE_PRESETS });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/tts/synthesize') {
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input)
+            || Object.keys(input).some(k => !['text', 'voice', 'rate'].includes(k))) {
+            throw new InputError('语音合成参数无效。');
+          }
+          checkTtsRateLimit(`u:${userId}`);
+          const synthesized = await ttsSynthesizer({
+            text: input.text,
+            voice: input.voice || VOICE_PRESETS[0].id,
+            rate: input.rate ?? 0,
+          });
+          return json(res, 200, synthesized);
+        }
+        const storyboardMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/video-storyboard$/);
+        if (req.method === 'POST' && storyboardMatch) {
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input)
+            || Object.keys(input).some(k => !['mode', 'aspectRatio'].includes(k))) {
+            throw new InputError('视频分镜请求参数无效。');
+          }
+          const mode = input.mode === 'ai' ? 'ai' : 'local';
+          const aspectRatio = input.aspectRatio === '16:9' ? '16:9' : '9:16';
+          const state = activeStore.load(userId);
+          const item = state.items.find(entry => entry.id === storyboardMatch[1]);
+          if (!item) throw new InputError('内容不存在。', 404);
+          if (!String(item.body || '').trim()) {
+            throw new InputError('当前正文为空，请先写一点正文或 AI 起草后再生成视频分镜。');
+          }
+          if (mode === 'local') {
+            return json(res, 200, {
+              mode: 'local',
+              aspectRatio,
+              scenes: buildLocalStoryboard({ title: item.title, body: item.body }),
+            });
+          }
+          if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
+          const availability = connectionStatus(userId).availability;
+          if (!availability.canGenerateDraft) {
+            throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
+          }
+          return await runTrackedAiTask(userId, { task: 'storyboard', page: 'studio', taskLabel: '视频分镜脚本' }, async () => {
+            const result = await generateVideoStoryboard(scopedAi, structuredClone(state), structuredClone(item), { aspectRatio });
+            return json(res, 200, {
+              mode: 'ai',
+              aspectRatio,
+              scenes: result.scenes,
+              provider: result.provider,
+              model: result.model,
+            });
           });
         }
         const reviewMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/review$/);

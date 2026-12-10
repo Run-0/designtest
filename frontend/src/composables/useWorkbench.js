@@ -864,6 +864,9 @@ export function useWorkbench() {
       syncEditorFromCurrent();
       if (!busy.value && !connectionData.value) void loadConnectionStatus();
     }
+    if (targetPage === 'video' && state.value && !busy.value && !connectionData.value) {
+      void loadConnectionStatus();
+    }
     if ((targetPage === 'report' || targetPage === 'diagnose') && state.value) {
       if (!report.value && !reportLoading.value) loadReport();
       if (!busy.value && !connectionData.value) void loadConnectionStatus();

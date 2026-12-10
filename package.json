@@ -18,7 +18,9 @@
     "ui-check": "node evaluation/ui-check.mjs"
   },
   "dependencies": {
+    "@webav/av-cliper": "^1.2.8",
     "@wxperia/liquid-glass-vue": "^1.0.9",
+    "msedge-tts": "^2.1.1",
     "naive-ui": "^2.45.3",
     "nodemailer": "^10.6.3",
     "pdfjs-dist": "^6.5.438",

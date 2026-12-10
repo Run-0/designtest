@@ -19,6 +19,10 @@
       <path d="M12 20h9" />
       <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
     </template>
+    <template v-else-if="name === 'video'">
+      <rect x="2.5" y="4.5" width="14" height="15" rx="2.5" />
+      <path d="M16.5 10l5-3v10l-5-3z" />
+    </template>
     <template v-else-if="name === 'book'">
       <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
       <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />

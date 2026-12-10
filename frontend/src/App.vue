@@ -28,7 +28,7 @@
         @open-settings="wb.openSettings('prefs')"
       />
 
-      <main id="main-content" class="main-content" tabindex="-1" :aria-busy="(wb.busy.value || wb.aiTask.active) ? 'true' : undefined">
+      <main id="main-content" class="main-content" :class="{ 'main-content--flush': !wb.settingsOpen.value && wb.page.value === 'video' }" tabindex="-1" :aria-busy="(wb.busy.value || wb.aiTask.active) ? 'true' : undefined">
         <div v-if="wb.bootError.value" id="boot-error" class="ios-card" style="max-width:520px;margin:48px auto;">
           <strong style="font-size:16px;">{{ wb.l('无法读取工作台数据', 'Unable to load workbench data') }}</strong>
           <p id="boot-error-message" class="muted-label" style="color:var(--text-secondary);">{{ wb.bootError.value }}</p>
@@ -43,6 +43,7 @@
           <PlanningPage v-show="!wb.settingsOpen.value && wb.page.value === 'planning'" :wb="wb" />
           <IdeaPage v-show="!wb.settingsOpen.value && wb.page.value === 'idea'" :wb="wb" />
           <StudioPage v-show="!wb.settingsOpen.value && wb.page.value === 'studio'" :wb="wb" />
+          <VideoPage v-show="!wb.settingsOpen.value && wb.page.value === 'video'" :wb="wb" />
           <SourcesPage v-show="!wb.settingsOpen.value && wb.page.value === 'sources'" :wb="wb" />
           <PublishPage v-show="!wb.settingsOpen.value && wb.page.value === 'publish'" :wb="wb" />
           <ReportPage v-show="!wb.settingsOpen.value && wb.page.value === 'report'" :wb="wb" />
@@ -123,6 +124,7 @@ import SettingsModal from './components/SettingsModal.vue';
 import PlanningPage from './pages/PlanningPage.vue';
 import IdeaPage from './pages/IdeaPage.vue';
 import StudioPage from './pages/StudioPage.vue';
+import VideoPage from './pages/VideoPage.vue';
 import SourcesPage from './pages/SourcesPage.vue';
 import PublishPage from './pages/PublishPage.vue';
 import ReportPage from './pages/ReportPage.vue';
