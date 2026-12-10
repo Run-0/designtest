@@ -359,16 +359,16 @@ test('HTTP：静态文件白名单不能读取源码、真实数据路径或任�
     '/../server.mjs', '/public/../domain.mjs', '/%2e%2e/server.mjs',
     '/%2e%2e%2fserver.mjs', '/..%5cserver.mjs', '/%00/server.mjs',
     `/${secretFile.replaceAll('\\', '/')}`, `/${encodeURIComponent(secretFile)}`,
-    `/${encodeURIComponent(fixture.dataFile)}`, '/styles.css/../../server.mjs',
-    '/styles.css?file=../../server.mjs', '/assets/../server.mjs',
+    `/${encodeURIComponent(fixture.dataFile)}`, '/ai-connection.js/../../server.mjs',
+    '/ai-connection.js?file=../../server.mjs', '/assets/../server.mjs',
     '/assets/%2e%2e/server.mjs', '/assets/..%5cserver.mjs', '/assets/nonexistent.js',
   ];
   for (const path of paths) {
     const response = await request(server, path);
     assert.equal(response.text.includes(secret), false, path);
-    if (path.startsWith('/styles.css?')) {
-      // 后端测试不要求前端资源已经生成；查询参数不可变成任意文件入口。
-      if (response.status === 200) assert.match(response.headers['content-type'], /^text\/css/);
+    if (path.startsWith('/ai-connection.js?')) {
+      // 查询参数不可变成任意文件入口。
+      if (response.status === 200) assert.match(response.headers['content-type'], /^text\/javascript/);
       else {
         errorResponse(response, 503);
         assert.match(response.json.error, /页面文件尚未准备好/);

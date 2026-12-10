@@ -16,7 +16,6 @@ export default defineConfig({
       '/connect.html': 'http://127.0.0.1:4173',
       '/connect.js': 'http://127.0.0.1:4173',
       '/ai-connection.js': 'http://127.0.0.1:4173',
-      '/styles.css': 'http://127.0.0.1:4173',
     },
   },
   build: {

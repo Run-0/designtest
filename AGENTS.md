@@ -21,7 +21,7 @@
 
 ## 4. 技术基线（升级或替换主栈须先获用户同意）
 - **运行环境 / 后端**：Node.js >=22（ES Modules），原生 HTTP（路由、业务、模型调用分离）。
-- **前端**：Vue 3 + Vite + Naive UI（打包至 `dist/`，保留 `public/` 静态回退），同源契约，不依赖外部 CDN/在线字体。
+- **前端**：Vue 3 + Vite + Naive UI（打包至 `dist/`，保留 `public/ai-connection.js` 与独立连接页），同源契约，不依赖外部 CDN/在线字体。
 - **存储**：本机 SQLite（`node:sqlite` WAL 模式）+ `Store` 抽象与 `STORAGE_MODE=json` 回退。
 - **模型与测试**：服务端调用 DeepSeek 等兼容接口；测试使用 `node:test` + 浏览器验证（模拟测试与真实调用分离）。
 

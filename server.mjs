@@ -24,10 +24,6 @@ import { createAuthService } from './auth.mjs';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 192 * 1024;
 const PUBLIC_FILES = new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
-  ['/index.html', ['index.html', 'text/html; charset=utf-8']],
-  ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
-  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/ai-connection.js', ['ai-connection.js', 'text/javascript; charset=utf-8']],
   ['/connect.html', ['connect.html', 'text/html; charset=utf-8']],
   ['/connect.js', ['connect.js', 'text/javascript; charset=utf-8']],
@@ -937,6 +933,7 @@ export function createApp({
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
           return res.end(readFileSync(distHtml));
         }
+        throw new InputError('前端页面尚未构建，请先运行 npm run build。', 503);
       }
       const assetMatch = url.pathname.match(/^\/assets\/([a-zA-Z0-9._-]+\.(?:m?js|css|svg|png|wasm|woff2?))$/);
       if (req.method === 'GET' && assetMatch && !assetMatch[1].includes('..')) {
