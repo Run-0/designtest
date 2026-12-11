@@ -117,6 +117,15 @@ function buildDiagnosisRecord(body, sourcesSet) {
     if (!topic || typeof topic !== 'object' || Array.isArray(topic)) fail(`第 ${idx + 1} 个选题格式无效。`);
     const rawIds = Array.isArray(topic.sourceIds) ? topic.sourceIds.filter(sid => typeof sid === 'string' && sourcesSet.has(sid)) : [];
     const sourceIds = [...new Set(rawIds)];
+    const rawSimilar = Array.isArray(topic.similarItems) ? topic.similarItems.slice(0, 2) : [];
+    const similarItems = rawSimilar
+      .filter(s => s && typeof s === 'object' && typeof s.title === 'string' && s.title.trim())
+      .map(s => ({
+        id: typeof s.id === 'string' ? s.id.slice(0, 100) : '',
+        title: s.title.trim().slice(0, 80),
+        status: typeof s.status === 'string' ? s.status.slice(0, 20) : 'published',
+        similarity: Number.isFinite(Number(s.similarity)) ? Math.max(0, Math.min(100, Math.round(Number(s.similarity)))) : 0,
+      }));
     return {
       title: text(topic.title, `第 ${idx + 1} 个选题标题`, 120),
       angle: text(topic.angle, `第 ${idx + 1} 个选题角度`, 320),
@@ -124,6 +133,9 @@ function buildDiagnosisRecord(body, sourcesSet) {
       estimatedMinutes: integer(topic.estimatedMinutes ?? 35, `第 ${idx + 1} 个选题用时`, 20, 180),
       sourceIds,
       needsMaterials: sourceIds.length === 0,
+      duplicateRisk: Boolean(topic.duplicateRisk),
+      similarItems,
+      autoMatchedSources: Boolean(topic.autoMatchedSources),
     };
   });
 

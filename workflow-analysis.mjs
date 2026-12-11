@@ -1,5 +1,13 @@
 import { InputError, report } from './domain.mjs';
-import { packActivePlaybook, selectMaterials, assertAiReady } from './workflow-rag.mjs';
+import {
+  packActivePlaybook,
+  selectMaterials,
+  assertAiReady,
+  analyzePlanningContext,
+  buildCompareProfile,
+  computeProfileSimilarity,
+  packDraftContext,
+} from './workflow-rag.mjs';
 import { normalizeMotion, inferMotionForScene } from './video-tts.mjs';
 
 // 从流式输出的未闭合 JSON 文本中实时提取顶层字符串字段（如 title / body），供前端打字机展示。
@@ -271,10 +279,33 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
     }));
   const validPlaybookIds = new Map(activePlaybook.map(p => [p.id, p.rule]));
 
-  const coveredTitles = (state.items || [])
-    .filter(item => !item.archived)
-    .slice(0, 25)
-    .map(item => String(item.title || '').slice(0, 60));
+  // 统计资料历史使用次数，优先把「全新未写过」的资料排在前面喂给 AI 诊断
+  const usedSourceCounts = new Map();
+  const activeOrPublished = (state.items || []).filter(item => !item.archived || item.status === 'published');
+  for (const item of activeOrPublished) {
+    for (const sid of (Array.isArray(item.sourceIds) ? item.sourceIds : [])) {
+      usedSourceCounts.set(sid, (usedSourceCounts.get(sid) || 0) + 1);
+    }
+    for (const cit of (Array.isArray(item.ai?.citations) ? item.ai.citations : [])) {
+      if (cit?.sourceId) usedSourceCounts.set(cit.sourceId, (usedSourceCounts.get(cit.sourceId) || 0) + 1);
+    }
+  }
+  const prioritizedPool = [...pool].sort((a, b) => (usedSourceCounts.get(a.id) || 0) - (usedSourceCounts.get(b.id) || 0));
+  const unusedSourceCount = prioritizedPool.filter(s => (usedSourceCounts.get(s.id) || 0) === 0).length;
+
+  // 汇总全部已写/已发布标题（同时包含草稿标题与小红书实际发布标题），严防模型重复推荐旧作
+  const coveredTitleSet = new Set();
+  const coveredTitles = [];
+  for (const item of activeOrPublished) {
+    for (const rawTitle of [item.publishedTitle, item.title]) {
+      const clean = String(rawTitle || '').trim().slice(0, 60);
+      if (clean && !coveredTitleSet.has(clean)) {
+        coveredTitleSet.add(clean);
+        coveredTitles.push(clean);
+      }
+    }
+    if (coveredTitles.length >= 40) break;
+  }
 
   const DIAGNOSE_RULE = [
     '只返回一个 JSON 对象，文字务必精炼、拒绝长篇小作文，字段严格为：',
@@ -283,11 +314,11 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
     '"coreConclusion":"65字内：一句话点破现在最主要的问题，禁止堆砌漏斗、CTR等术语；点击率写成“每100次展示约X人点进”。",',
     '"comparisons":[{"label":"对比点（不超过18字）","detail":"90字内：用1到2句短话对比高表现与偏弱笔记的具体差别。"}],',
     '"concreteFixes":[{"area":"标题改写 或 正文开头 或 结尾互动","beforeOrIssue":"当前短板（40字内）","suggestion":"110字内：写成一条能直接拿去改草稿或下次照做的具体改法（附1个简短示例即可），严禁写空话和长段落。"}],',
-    '"nextTopics":[{"title":"新标题(50字内，不与coveredTitles重复)","angle":"80字内：一句话说明怎么切入","reason":"70字内：为什么值得测试（缺资料时简短提醒补料）","estimatedMinutes":35,"sourceIds":["从sourcesSummary中选关联id，无则[]"]}],',
+    '"nextTopics":[{"title":"新标题(50字内，严禁与coveredTitles重复或同题改写)","angle":"80字内：一句话说明怎么切入","reason":"70字内：为什么值得测试（若无可用新资料请简短说明需补什么料）","estimatedMinutes":35,"sourceIds":["必须优先从sourcesSummary中used=false的未用资料里选关联id，确实无对应资料才填[]"]}],',
     '"suggestedRules":[{"rule":"60字内：1条后续写稿可直接复用的短纪律","evidence":"50字内：数据依据","reason":"50字内：作用"}],',
     '"staleRuleHints":[{"ruleId":"如有过时的 activePlaybook 条目填 id，无则 []","ruleText":"原规则","advice":"70字内：调整建议"}]',
     '}。',
-    'comparisons 输出 2 条；concreteFixes 输出 2 到 3 条；nextTopics 输出 2 条；suggestedRules 输出 1 到 2 条；staleRuleHints 为 0 到 2 条；绝不编造未提供的数据、正文或 sourceIds。',
+    'comparisons 输出 2 条；concreteFixes 输出 2 到 3 条；nextTopics 输出 2 条（严禁推荐 coveredTitles 中已写/已发过的原题，必须优先基于 sourcesSummary 中 used=false 的新鲜资料出题并绑定对应 sourceIds）；suggestedRules 输出 1 到 2 条；staleRuleHints 为 0 到 2 条；绝不编造未提供的数据、正文或 sourceIds。',
   ].join('');
 
   const diagWritingRules = String(state.profile?.writingRules || '').trim().slice(0, 240);
@@ -304,9 +335,11 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
     topNotes: topPairs.map(p => formatCompareItem(p, openingLen)),
     weakNotes: weakPairs.map(p => formatCompareItem(p, openingLen)),
     ...(activePlaybook.length ? { activePlaybook } : {}),
-    sourcesSummary: pool.slice(0, 16).map(s => ({
+    unusedSourceCount,
+    sourcesSummary: prioritizedPool.slice(0, 16).map(s => ({
       id: s.id,
       title: String(s.title || '').slice(0, 60),
+      used: (usedSourceCounts.get(s.id) || 0) > 0,
       ...(sourceSnippetLen > 0 ? { content: String(s.content || '').slice(0, sourceSnippetLen) } : {}),
     })),
     coveredTitles,
@@ -371,6 +404,15 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
   if (!Array.isArray(result.nextTopics) || !result.nextTopics.length || result.nextTopics.length > 5) {
     throw new InputError('AI 下篇实验选题数量无效。');
   }
+  // 程序化复核每条下篇选题：① 与已发布/已有选题防撞车校验；② 缺 sourceIds 时用本地 RAG 自动补绑真实资料，确保可起草
+  const { coveredItemEntries } = analyzePlanningContext(pool, state.items || [], prioritizedPool);
+  const exactActiveTitleSet = new Set(
+    activeOrPublished
+      .flatMap(it => [it.title, it.publishedTitle])
+      .map(s => buildCompareProfile(String(s || '')).compact)
+      .filter(Boolean),
+  );
+
   const nextTopics = result.nextTopics.slice(0, 3).map(t => {
     if (
       !t || typeof t !== 'object'
@@ -380,18 +422,66 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
     ) {
       throw new InputError('AI 推荐下篇选题字段缺失或超长。');
     }
+    const title = t.title.trim();
+    const angle = t.angle.trim();
+    const reason = t.reason.trim();
     const mins = Number.isSafeInteger(t.estimatedMinutes) && t.estimatedMinutes >= 20 && t.estimatedMinutes <= 180
       ? t.estimatedMinutes
       : 35;
     const rawIds = Array.isArray(t.sourceIds) ? t.sourceIds.filter(id => validSourceIds.has(id)) : [];
-    const sourceIds = [...new Set(rawIds)];
+    let sourceIds = [...new Set(rawIds)];
+    let autoMatchedSources = false;
+
+    // 若模型漏填 sourceIds，但知识库里确实有匹配片段，自动补绑（只要命中未用新资料就只绑新资料，不混入已写旧料）
+    if (sourceIds.length === 0 && pool.length > 0) {
+      const { selected } = packDraftContext(pool, [], [title, angle]);
+      if (selected.length > 0) {
+        const freshMatched = selected.filter(s => (usedSourceCounts.get(s.id) || 0) === 0);
+        const picked = (freshMatched.length ? freshMatched : selected).slice(0, 2);
+        sourceIds = picked.map(s => s.id);
+        autoMatchedSources = true;
+      }
+    }
+
+    // 与全部活跃/已发布旧作做程序化撞车校验（同时核对草稿标题、发布标题、正文切片与公式）
+    const candProfile = buildCompareProfile(`${title}\n${angle}`);
+    const candTitleProfile = buildCompareProfile(title);
+    const similarItems = [];
+    for (const entry of coveredItemEntries) {
+      const fullScore = computeProfileSimilarity(candProfile, entry.fullProfile, { asymmetric: true });
+      let subScore = 0;
+      for (const sp of entry.subProfiles) {
+        const s = computeProfileSimilarity(candProfile, sp, { asymmetric: false });
+        if (s > subScore) subScore = s;
+      }
+      const exactTitle = candTitleProfile.compact
+        && (candTitleProfile.compact === buildCompareProfile(entry.title).compact
+          || (entry.publishedTitle && candTitleProfile.compact === buildCompareProfile(entry.publishedTitle).compact))
+        ? 1
+        : 0;
+      const bestScore = Math.max(fullScore, subScore, exactTitle);
+      if (bestScore >= 0.42) {
+        similarItems.push({
+          id: entry.id,
+          title: String(entry.publishedTitle || entry.title || '').slice(0, 80),
+          status: entry.status,
+          similarity: Math.round(bestScore * 100),
+        });
+      }
+    }
+    similarItems.sort((a, b) => b.similarity - a.similarity);
+    const duplicateRisk = similarItems.length > 0 || (Boolean(candTitleProfile.compact) && exactActiveTitleSet.has(candTitleProfile.compact));
+
     return {
-      title: t.title.trim(),
-      angle: t.angle.trim(),
-      reason: t.reason.trim(),
+      title,
+      angle,
+      reason,
       estimatedMinutes: mins,
       sourceIds,
       needsMaterials: sourceIds.length === 0,
+      duplicateRisk,
+      similarItems: similarItems.slice(0, 2),
+      autoMatchedSources,
     };
   });
 

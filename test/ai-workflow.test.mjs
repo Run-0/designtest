@@ -960,6 +960,81 @@ test('diagnosePerformanceWithAi：无数据时免费拦截，时间线+好坏正
   await assert.rejects(diagnosePerformanceWithAi(f.ai, f.state, {}), /有效 JSON/);
 });
 
+test('diagnosePerformanceWithAi：优先喂未用新资料、比对 publishedTitle 防撞车并自动补绑可起草资料', async t => {
+  const f = await fixture(t);
+  f.state.sources = [
+    { id: 'src-used', title: '区间再现定积分例题', content: '区间再现公式处理 ∫₀^π x·sinx/(1+cos²x) dx，令 t = π - x 消去 x。', kind: 'user' },
+    { id: 'src-fresh', title: '分部积分反对幂指三口诀', content: '分部积分核心口诀“反对幂指三”，遇到 x·e^x 或 ln(x) 优先把靠前的函数选为 u，三步即可算出原函数。', kind: 'user' },
+  ];
+  f.state.items = [
+    {
+      id: 'item-pub-1',
+      title: '考研积分 | 区间再现一步消掉 x·sinx',
+      publishedTitle: '别再死算了！区间再现 30 秒秒杀定积分',
+      angle: '区间再现消元',
+      status: 'published',
+      archived: false,
+      sourceIds: ['src-used'],
+      body: '令 t = π - x 做区间再现消去 x，最终答案 π²/4。',
+      publishedAt: '2026-12-07T08:00:00Z',
+      metrics: { impressions: 2200, views: 340, likes: 45, comments: 6, saves: 60, newFollowers: 5, recordedAt: '2026-12-08T08:00:00Z' },
+    },
+  ];
+  f.replies = [JSON.stringify({
+    status: 'diagnosed',
+    directAnswer: '区间再现题收藏高，下篇可转向分部积分新题型。',
+    coreConclusion: '同题勿重复发，优先挖知识库里还没写过的分部积分口诀。',
+    comparisons: [{ label: '开头对比', detail: '直接亮口诀的笔记收藏更高。' }],
+    concreteFixes: [{ area: '标题改写', beforeOrIssue: '偏长', suggestion: '前 10 字点出题型与痛点。' }],
+    nextTopics: [
+      {
+        title: '别再死算了！区间再现 30 秒秒杀定积分',
+        angle: '再次讲区间再现消掉 x·sinx',
+        reason: '模型误推了已发旧题',
+        estimatedMinutes: 30,
+        sourceIds: ['src-used'],
+      },
+      {
+        title: '分部积分总选错 u？背熟「反对幂指三」三步秒解',
+        angle: '用 x·e^x 与 ln(x) 拆解分部积分口诀',
+        reason: '知识库有现成未用资料，模型故意漏填 sourceIds 测自动补绑',
+        estimatedMinutes: 35,
+        sourceIds: [],
+      },
+      {
+        title: '高数冷门傅里叶级数极速入门',
+        angle: '知识库无任何相关资料',
+        reason: '测试缺料标记',
+        estimatedMinutes: 40,
+        sourceIds: [],
+      },
+    ],
+    suggestedRules: [],
+    staleRuleHints: [],
+  })];
+
+  const diag = await diagnosePerformanceWithAi(f.ai, f.state, {});
+  const sent = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(sent.unusedSourceCount, 1);
+  assert.equal(sent.sourcesSummary[0].id, 'src-fresh', '未使用的新鲜资料必须排在首位喂给模型');
+  assert.equal(sent.sourcesSummary[0].used, false);
+  assert.equal(sent.sourcesSummary[1].id, 'src-used');
+  assert.equal(sent.sourcesSummary[1].used, true);
+  assert.ok(sent.coveredTitles.includes('别再死算了！区间再现 30 秒秒杀定积分'), 'coveredTitles 必须包含平台实际发布标题');
+
+  assert.equal(diag.nextTopics[0].duplicateRisk, true, '与已发布 publishedTitle 撞车的选题必须标红拦截');
+  assert.ok(diag.nextTopics[0].similarItems.length >= 1);
+
+  assert.equal(diag.nextTopics[1].duplicateRisk, false);
+  assert.deepEqual(diag.nextTopics[1].sourceIds, ['src-fresh'], '漏填 sourceIds 时必须通过本地 RAG 自动补绑未用资料');
+  assert.equal(diag.nextTopics[1].autoMatchedSources, true);
+  assert.equal(diag.nextTopics[1].needsMaterials, false);
+
+  assert.equal(diag.nextTopics[2].duplicateRisk, false);
+  assert.deepEqual(diag.nextTopics[2].sourceIds, []);
+  assert.equal(diag.nextTopics[2].needsMaterials, true, '知识库确实无资料时须诚实标为需先补资料');
+});
+
 test('accountPlaybook：启用的经验卡自动注入选题规划、灵感评估和起草请求中，且严格受字节上限保护', async t => {
   const f = await fixture(t);
   f.state.sources = [{ id: 's1', title: '定积分笔记', content: '区间再现公式：被积函数对称时首尾相加消元。'.repeat(4), kind: 'user' }];

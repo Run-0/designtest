@@ -226,33 +226,90 @@
       <div v-if="activeDiag.nextTopics?.length" style="display:flex;flex-direction:column;gap:10px;">
         <h3 class="diag-section-title">{{ wb.l('下篇可直接测试的新选题', 'Suggested Next Topics') }}</h3>
         <div class="topics-grid">
-          <div v-for="(topic, idx) in activeDiag.nextTopics" :key="idx" class="diag-topic-card">
+          <div
+            v-for="(topic, idx) in activeDiag.nextTopics"
+            :key="idx"
+            class="diag-topic-card"
+            :class="{ 'is-duplicate': isTopicDuplicate(topic) }"
+          >
             <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
               <strong style="font-size:14px;line-height:1.45;color:var(--text-primary);">{{ topic.title }}</strong>
-              <n-tag size="tiny" :type="topic.needsMaterials ? 'warning' : 'success'" :bordered="false" style="flex-shrink:0;">
-                {{ topic.needsMaterials ? wb.l('建议补资料', 'Needs sources') : wb.l(`${topic.sourceIds.length} 份资料`, `${topic.sourceIds.length} source(s)`) }}
+              <n-tag
+                size="tiny"
+                :type="isTopicDuplicate(topic) ? 'error' : (topic.needsMaterials ? 'warning' : 'success')"
+                :bordered="false"
+                style="flex-shrink:0;"
+              >
+                {{ isTopicDuplicate(topic)
+                  ? wb.l('与旧作重合', 'Duplicate')
+                  : (topic.needsMaterials
+                    ? wb.l('需先补资料', 'Needs sources')
+                    : wb.l(`${topic.sourceIds.length} 份资料 · 可起草`, `${topic.sourceIds.length} source(s)`)) }}
               </n-tag>
             </div>
             <p class="diag-topic-desc">{{ topic.angle }}</p>
+            <p v-if="isTopicDuplicate(topic)" class="diag-topic-conflict">
+              {{ duplicateConflictText(topic) }}
+            </p>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:6px;">
-              <n-button
-                :id="`adopt-diag-topic-${idx}`"
-                size="tiny"
-                type="primary"
-                secondary
-                :disabled="wb.busy.value || isTopicAdopted(topic.title)"
-                @click="adoptDiagnosedTopic(topic, idx)"
-              >
-                {{ isTopicAdopted(topic.title) ? wb.l('已加入待写选题', 'Added to Queue') : wb.l('加入待写选题', 'Add to Queue') }}
-              </n-button>
-              <n-button
-                v-if="isTopicAdopted(topic.title)"
-                size="tiny"
-                quaternary
-                @click="wb.navigate('planning')"
-              >
-                {{ wb.l('去待写选题', 'Open Queue') }}
-              </n-button>
+              <template v-if="isTopicDuplicate(topic)">
+                <n-button
+                  :id="`adopt-diag-topic-${idx}`"
+                  size="tiny"
+                  secondary
+                  disabled
+                >
+                  {{ wb.l('已重合，跳过', 'Duplicate Skipped') }}
+                </n-button>
+                <n-button
+                  size="tiny"
+                  quaternary
+                  @click="goAddSourceForTopic(topic)"
+                >
+                  {{ wb.l('去知识库补新料', 'Add New Source') }}
+                </n-button>
+              </template>
+              <template v-else-if="topic.needsMaterials && !isTopicAdopted(topic.title)">
+                <n-button
+                  :id="`gap-diag-topic-${idx}`"
+                  size="tiny"
+                  type="warning"
+                  secondary
+                  :disabled="wb.busy.value"
+                  @click="goAddSourceForTopic(topic)"
+                >
+                  {{ wb.l('去知识库补料', 'Add Source First') }}
+                </n-button>
+                <n-button
+                  :id="`adopt-diag-topic-${idx}`"
+                  size="tiny"
+                  quaternary
+                  :disabled="wb.busy.value"
+                  @click="adoptDiagnosedTopic(topic, idx)"
+                >
+                  {{ wb.l('先存为待写', 'Save to Queue') }}
+                </n-button>
+              </template>
+              <template v-else>
+                <n-button
+                  :id="`adopt-diag-topic-${idx}`"
+                  size="tiny"
+                  type="primary"
+                  secondary
+                  :disabled="wb.busy.value || isTopicAdopted(topic.title)"
+                  @click="adoptDiagnosedTopic(topic, idx)"
+                >
+                  {{ isTopicAdopted(topic.title) ? wb.l('已加入待写选题', 'Added to Queue') : wb.l('加入待写选题', 'Add to Queue') }}
+                </n-button>
+                <n-button
+                  v-if="isTopicAdopted(topic.title)"
+                  size="tiny"
+                  quaternary
+                  @click="wb.navigate('planning')"
+                >
+                  {{ wb.l('去待写选题', 'Open Queue') }}
+                </n-button>
+              </template>
             </div>
           </div>
         </div>
@@ -333,7 +390,39 @@ function isRuleEnabled(ruleId) {
 function isTopicAdopted(title) {
   const clean = String(title || '').trim();
   if (adoptedTopicTitles.value.includes(clean)) return true;
-  return (props.wb.state.value?.items || []).some(item => item.title === clean);
+  return (props.wb.state.value?.items || []).some(item => !item.archived && item.status !== 'published' && item.title === clean);
+}
+
+function isTopicDuplicate(topic) {
+  const clean = String(topic?.title || '').trim();
+  if (!clean) return false;
+  if (adoptedTopicTitles.value.includes(clean)) return false;
+  if (topic?.duplicateRisk) return true;
+  const norm = clean.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  if (!norm) return false;
+  return (props.wb.state.value?.items || []).some(item => {
+    if (item.archived && item.status !== 'published') return false;
+    const t1 = String(item.title || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+    const t2 = String(item.publishedTitle || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+    return (t1 && t1 === norm) || (t2 && t2 === norm);
+  });
+}
+
+function duplicateConflictText(topic) {
+  const hit = Array.isArray(topic?.similarItems) ? topic.similarItems[0] : null;
+  if (hit?.title) {
+    const statusLabel = hit.status === 'published' ? '已发布' : '已有选题';
+    const pct = hit.similarity ? `（重合度 ${hit.similarity}%）` : '';
+    return props.wb.l(`与${statusLabel}「${hit.title}」重合${pct}`, `Overlaps with "${hit.title}"`);
+  }
+  return props.wb.l('与已发布或已有选题重名，无法重复起草', 'Duplicates an existing or published topic');
+}
+
+function goAddSourceForTopic(topic) {
+  if (props.wb.busy.value) return;
+  props.wb.sourcePrefillTitle.value = String(topic?.title || '').trim().slice(0, 200);
+  props.wb.sourceTab.value = 'text';
+  props.wb.navigate('sources', { focus: false });
 }
 
 function fixToRuleText(fix) {
@@ -412,7 +501,7 @@ function disablePlaybookRule(ruleId) {
 }
 
 function adoptDiagnosedTopic(topic) {
-  if (props.wb.busy.value || isTopicAdopted(topic.title)) return;
+  if (props.wb.busy.value || isTopicAdopted(topic.title) || isTopicDuplicate(topic)) return;
   props.wb.runAction(diagnoseError, async () => {
     await props.wb.writeState('/api/plan', 'POST', {
       items: [{
@@ -652,6 +741,18 @@ function deleteDiagnosisRecord(id) {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.diag-topic-card.is-duplicate {
+  border-color: rgba(220, 38, 38, 0.34);
+  background: rgba(220, 38, 38, 0.04);
+}
+
+.diag-topic-conflict {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #dc2626;
 }
 
 .diag-topic-desc {

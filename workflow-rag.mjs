@@ -179,14 +179,16 @@ export function analyzePlanningContext(pool, items = [], prioritizedPool = pool)
     .slice(0, 8)
     .map(({ rawScore: _raw, ...rest }) => rest);
 
-  // 2. 活跃未发布队列 + 已发布历史覆盖比对（不包含已归档内容）
-  const activeItems = (items || []).filter(item => !item.archived);
+  // 2. 活跃未发布队列 + 已发布历史覆盖比对（同时比对草稿标题与平台实际发布标题 publishedTitle）
+  const activeItems = (items || []).filter(item => !item.archived || item.status === 'published');
   const coveredItemEntries = activeItems.map(item => {
     const citations = Array.isArray(item.ai?.citations) ? item.ai.citations.map(c => c?.quote || '').filter(Boolean) : [];
     const retrieved = Array.isArray(item.ai?.retrievedChunks) ? item.ai.retrievedChunks.map(c => c?.text || '').filter(Boolean) : [];
-    const summaryText = [item.title, item.angle, item.body?.slice(0, 1200), ...citations].filter(Boolean).join('\n');
+    const pubTitle = String(item.publishedTitle || '').trim();
+    const summaryText = [item.title, pubTitle, item.angle, item.body?.slice(0, 1200), ...citations].filter(Boolean).join('\n');
     const searchBlocks = [
-      buildCompareProfile([item.title, item.angle].filter(Boolean).join('\n')),
+      buildCompareProfile([item.title, pubTitle, item.angle].filter(Boolean).join('\n')),
+      ...(pubTitle && pubTitle !== item.title ? [buildCompareProfile(pubTitle)] : []),
       ...fragments([item.body, ...citations, ...retrieved].filter(Boolean).join('\n'))
         .slice(0, 24)
         .map(f => buildCompareProfile(f)),
@@ -194,6 +196,7 @@ export function analyzePlanningContext(pool, items = [], prioritizedPool = pool)
     return {
       id: item.id,
       title: item.title,
+      publishedTitle: pubTitle,
       status: item.status,
       sourceIds: new Set(item.sourceIds || []),
       coreExcerpt: plainBlockSnippet(item.angle || item.body || item.title, 90),
