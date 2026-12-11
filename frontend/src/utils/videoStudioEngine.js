@@ -1,5 +1,16 @@
-// 剪映风全屏动态字幕渲染 + 单幕独立保调倍速（WSOLA）+ 真声/AI 配音混合 + WebAV (@webav/av-cliper) MP4 合成引擎
+// 剪映风全屏动态字幕渲染 + 跨行业通用动效积木 + 单幕独立保调倍速（WSOLA）+ 真声/AI 配音混合 + WebAV (@webav/av-cliper) MP4 合成引擎
 // 同时支持导出毫秒级对齐的 .srt 字幕与合并口播 .wav 音频
+import {
+  MOTION_TYPES,
+  TRANSITION_TYPES,
+  CURVE_PRESETS,
+  getMotionLabel,
+  createDefaultMotion,
+  applySceneTransition,
+  drawMotionGraphic,
+} from './videoMotionGraphics.js';
+
+export { MOTION_TYPES, TRANSITION_TYPES, CURVE_PRESETS, getMotionLabel, createDefaultMotion };
 
 // 精简为纯黑 / 纯白两套高质感预设（上传自定义图片或 MP4 时自动覆盖为实景底图）
 export const VIDEO_THEMES = [
@@ -534,6 +545,8 @@ export function drawVideoFrame(ctx, opts) {
     subtitleSize = null,
     subtitleX = 0.5,
     subtitleY = null,
+    transitionType = 'fade',
+    isStaticPreview = false,
     showSubtitleGuides = false,
     snapCenterX = false,
   } = opts;
@@ -542,11 +555,12 @@ export function drawVideoFrame(ctx, opts) {
   const isVertical = height > width;
   const speed = clampSceneSpeed(scene?.speed);
   const progress = Math.max(0, Math.min(1, sceneElapsedSec / Math.max(0.1, sceneDurationSec)));
-  const sceneEnter = (sceneIndex === 0 && sceneElapsedSec <= 0.04)
+  const sceneEnter = (isStaticPreview || (sceneIndex === 0 && sceneElapsedSec <= 0.04))
     ? 1
     : (0.45 + 0.55 * easeOutCubic(Math.min(1, sceneElapsedSec / 0.26)));
   const kenBurnsZoom = 1.0 + progress * 0.08;
   const hasMediaBg = Boolean(hasExternalVideoBg || bgImage);
+  const hasActiveMotion = Boolean(!sceneImage && scene?.motion && scene.motion.type && scene.motion.type !== 'none');
 
   ctx.save();
   ctx.clearRect(0, 0, width, height);
@@ -590,36 +604,21 @@ export function drawVideoFrame(ctx, opts) {
 
   const padX = isVertical ? Math.round(width * 0.075) : Math.round(width * 0.07);
 
-  // 2. 顶部极细分段进度条
-  const barY = isVertical ? 42 : 24;
-  const barGap = 7;
-  const barTotalW = width - padX * 2;
-  const segW = (barTotalW - barGap * Math.max(0, totalScenes - 1)) / Math.max(1, totalScenes);
-  for (let i = 0; i < totalScenes; i += 1) {
-    const sx = padX + i * (segW + barGap);
-    ctx.fillStyle = hasMediaBg ? 'rgba(255,255,255,0.28)' : theme.trackBg;
-    drawRoundedRect(ctx, sx, barY, segW, 4, 2);
-    ctx.fill();
-    const ratio = i < sceneIndex ? 1 : (i === sceneIndex ? progress : 0);
-    if (ratio > 0) {
-      ctx.fillStyle = hasMediaBg ? '#ffffff' : theme.trackFill;
-      drawRoundedRect(ctx, sx, barY, Math.max(4, segW * ratio), 4, 2);
-      ctx.fill();
-    }
-  }
+  // 2. 前景视觉层（包裹镜头转场：顶部小眉标 + 单幕配图 / 跨行业动态视觉积木 / 文本锚点）
+  ctx.save();
+  applySceneTransition(ctx, { width, height, sceneElapsedSec, transitionType, isStaticPreview });
 
-  // 3. 顶部小眉标 + 单幕配图 + 可选公式/金句锚点
-  let topFocusBottomY = isVertical ? 140 : 90;
+  let topFocusBottomY = isVertical ? 116 : 74;
   const badgeText = String(scene?.badge || '').trim();
   if (badgeText) {
     ctx.save();
-    ctx.globalAlpha = sceneEnter;
+    ctx.globalAlpha *= sceneEnter;
     const badgeFs = isVertical ? 22 : 18;
     ctx.font = `700 ${badgeFs}px ${FONT_STACK}`;
     const bw = ctx.measureText(badgeText).width + 30;
     const bh = isVertical ? 38 : 32;
     const bx = (width - bw) / 2;
-    const by = isVertical ? 78 : 46;
+    const by = isVertical ? 54 : 34;
     ctx.fillStyle = hasMediaBg ? 'rgba(0, 0, 0, 0.48)' : theme.badgeBg;
     ctx.strokeStyle = hasMediaBg ? 'rgba(255, 255, 255, 0.26)' : theme.badgeBorder;
     ctx.lineWidth = 1.2;
@@ -633,13 +632,14 @@ export function drawVideoFrame(ctx, opts) {
     topFocusBottomY = by + bh + (isVertical ? 24 : 16);
   }
 
+  const visualAnchor = String(scene?.visualText || '').trim();
   if (sceneImage) {
     const imgW = isVertical ? Math.round(width * 0.78) : Math.round(width * 0.42);
     const imgH = isVertical ? Math.round(height * 0.25) : Math.round(height * 0.34);
     const imgX = Math.round((width - imgW) / 2);
     const imgY = topFocusBottomY + 6;
     ctx.save();
-    ctx.globalAlpha = sceneEnter;
+    ctx.globalAlpha *= sceneEnter;
     ctx.translate(0, (1 - sceneEnter) * 16);
     ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
     ctx.shadowBlur = 24;
@@ -654,10 +654,27 @@ export function drawVideoFrame(ctx, opts) {
     topFocusBottomY = imgY + imgH + (isVertical ? 28 : 18);
   }
 
-  const visualAnchor = String(scene?.visualText || '').trim();
-  if (visualAnchor) {
+  if (hasActiveMotion) {
+    const motionBox = {
+      x: padX,
+      y: topFocusBottomY + (isVertical ? 14 : 6),
+      w: width - padX * 2,
+      h: isVertical ? Math.round(height * 0.50) : Math.round(height * 0.52),
+    };
+    drawMotionGraphic(ctx, {
+      motion: scene.motion,
+      box: motionBox,
+      sceneElapsedSec,
+      sceneDurationSec,
+      dark: theme.dark,
+      hasMediaBg,
+      isVertical,
+      isStaticPreview,
+    });
+    topFocusBottomY = motionBox.y + motionBox.h + 16;
+  } else if (visualAnchor) {
     ctx.save();
-    ctx.globalAlpha = sceneEnter;
+    ctx.globalAlpha *= sceneEnter;
     ctx.translate(0, (1 - sceneEnter) * 12);
     const anchorFs = isVertical ? 28 : 24;
     ctx.font = `700 ${anchorFs}px ${FONT_STACK}`;
@@ -686,6 +703,7 @@ export function drawVideoFrame(ctx, opts) {
     ctx.restore();
     topFocusBottomY = boxY + boxH + (isVertical ? 24 : 16);
   }
+  ctx.restore();
 
   // 4. 多风格可自由缩放 & 可自由拖拽定位的字幕层
   let subtitleRect = null;
@@ -725,9 +743,10 @@ export function drawVideoFrame(ctx, opts) {
           ? Math.max(minCx, Math.min(maxCx, Math.round(normX * width)))
           : Math.round(width / 2);
 
+        const autoDefaultY = hasActiveMotion ? (isVertical ? 0.80 : 0.84) : styleMeta.defaultY;
         const rawCy = hasCustomY
           ? Math.round(Math.max(0.12, Math.min(0.92, Number(subtitleY))) * height)
-          : Math.round(styleMeta.defaultY * height);
+          : Math.round(autoDefaultY * height);
         const minCy = 66 + blockH / 2;
         const maxCy = height - 66 - blockH / 2;
         const cy = minCy <= maxCy
@@ -934,25 +953,6 @@ export function drawVideoFrame(ctx, opts) {
     }
   }
 
-  // 5. 底部极简律动声波指示
-  const waveCount = 15;
-  const waveW = 4;
-  const waveGap = 7;
-  const waveTotalW = waveCount * waveW + (waveCount - 1) * waveGap;
-  const waveStartX = (width - waveTotalW) / 2;
-  const waveBaseY = height - (isVertical ? 48 : 30);
-  ctx.save();
-  ctx.fillStyle = hasMediaBg ? 'rgba(255, 255, 255, 0.48)' : theme.waveColor;
-  for (let i = 0; i < waveCount; i += 1) {
-    const centerBias = 1 - Math.abs(i - (waveCount - 1) / 2) / ((waveCount - 1) / 2);
-    const pulse = 0.35 + 0.65 * Math.abs(Math.sin(globalTimeSec * 7.0 + i * 0.75));
-    const h = Math.max(4, Math.round((7 + 18 * centerBias) * pulse));
-    const wx = waveStartX + i * (waveW + waveGap);
-    drawRoundedRect(ctx, wx, waveBaseY - h / 2, waveW, h, 3);
-    ctx.fill();
-  }
-  ctx.restore();
-
   ctx.restore();
   return { subtitleRect };
 }
@@ -1027,6 +1027,8 @@ class KineticOverlayClip {
       subtitleScale: this.opts.subtitleScale,
       subtitleX: this.opts.subtitleX,
       subtitleY: this.opts.subtitleY,
+      transitionType: this.opts.transitionType || 'fade',
+      isStaticPreview: false,
       showSubtitleGuides: false,
       snapCenterX: false,
     });
@@ -1060,6 +1062,7 @@ export async function exportMp4WithWebAv({
   subtitleScale = 1.0,
   subtitleX = 0.5,
   subtitleY = null,
+  transitionType = 'fade',
   onProgress = null,
 }) {
   const { Combinator, OffscreenSprite, AudioClip, MP4Clip, fixFMP4Duration } = await import('@webav/av-cliper');
@@ -1139,6 +1142,7 @@ export async function exportMp4WithWebAv({
       subtitleScale,
       subtitleX,
       subtitleY,
+      transitionType,
     });
     const overlaySpr = new OffscreenSprite(overlayClip);
     overlaySpr.time = { offset: 0, duration: totalUs };

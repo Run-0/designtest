@@ -7,7 +7,7 @@
       <div class="vp-topbar-left">
         <n-select
           id="video-item-select"
-          v-model:value="selectedItemId"
+          :value="selectedItemId"
           size="small"
           :options="itemSelectOptions"
           :disabled="busyAny"
@@ -55,31 +55,6 @@
             @click="aspectRatio = '16:9'"
           >
             16:9
-          </button>
-        </div>
-
-        <div class="pref-seg-group" id="video-quick-theme">
-          <button
-            type="button"
-            class="pref-seg-btn vp-theme-pill"
-            :class="{ active: themeId === 'dark' }"
-            data-theme="dark"
-            :disabled="exporting"
-            @click="themeId = 'dark'"
-          >
-            <span class="vp-dot vp-dot--dark" aria-hidden="true"></span>
-            {{ wb.l('深黑', 'Dark') }}
-          </button>
-          <button
-            type="button"
-            class="pref-seg-btn vp-theme-pill"
-            :class="{ active: themeId === 'light' }"
-            data-theme="light"
-            :disabled="exporting"
-            @click="themeId = 'light'"
-          >
-            <span class="vp-dot vp-dot--light" aria-hidden="true"></span>
-            {{ wb.l('纯白', 'Light') }}
           </button>
         </div>
       </div>
@@ -169,6 +144,14 @@
                   @click.stop
                 />
                 <span class="vp-scene-dur">{{ getSceneDurationSec(scene).toFixed(1) }}s</span>
+                <button
+                  type="button"
+                  class="vp-motion-chip"
+                  :class="{ 'is-active': scene.motion?.type && scene.motion.type !== 'none' }"
+                  @click.stop="openSceneMotion(idx)"
+                >
+                  {{ getMotionLabel(scene.motion?.type || 'none', wb.isEn.value) }}
+                </button>
                 <span v-if="scene.audioSource === 'upload' || scene.audioSource === 'record'" class="vp-voice-tag is-real">
                   {{ wb.l('真声', 'Real') }}
                 </span>
@@ -378,7 +361,7 @@
         </div>
       </main>
 
-      <!-- 右栏：标签式属性检查器（字幕 / 配音 / 背景） -->
+      <!-- 右栏：标签式属性检查器（字幕 / 动画 / 配音 / 背景） -->
       <aside class="vp-pane vp-inspector-pane">
         <div class="vp-inspector-tabs" role="tablist">
           <button
@@ -389,6 +372,15 @@
             @click="inspectorTab = 'subtitle'"
           >
             {{ wb.l('字幕', 'Captions') }}
+          </button>
+          <button
+            type="button"
+            class="vp-insp-tab"
+            :class="{ active: inspectorTab === 'motion' }"
+            data-inspector-tab="motion"
+            @click="inspectorTab = 'motion'"
+          >
+            {{ wb.l('动画', 'Motion') }}
           </button>
           <button
             type="button"
@@ -492,7 +484,232 @@
             </div>
           </div>
 
-          <!-- 属性页 2：配音（AI 音色 + 作者整段真声 + BGM） -->
+          <!-- 属性页 2：当前镜头动画与全局转场 -->
+          <div v-show="inspectorTab === 'motion'" class="vp-insp-section">
+            <div v-if="activeScene" class="vp-group">
+              <div class="vp-group-head">
+                <span class="vp-group-label">{{ wb.l('画面动画', 'Scene Motion') }}</span>
+                <span class="vp-coord-readout">#{{ activeSceneIndex + 1 }} {{ activeScene.badge || '' }}</span>
+              </div>
+              <div id="video-motion-grid" class="vp-style-grid">
+                <button
+                  v-for="mt in MOTION_TYPES"
+                  :key="mt.id"
+                  type="button"
+                  class="vp-style-card"
+                  :class="{ active: (activeScene.motion?.type || 'none') === mt.id }"
+                  :data-motion-type="mt.id"
+                  :disabled="exporting"
+                  @click="setActiveSceneMotionType(mt.id)"
+                >
+                  <span class="vp-motion-glyph">{{ mt.glyph }}</span>
+                  <span class="vp-style-name">{{ wb.isEn.value ? mt.labelEn : mt.label }}</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 动态参数编辑（按当前积木类型显示对应精简字段） -->
+            <div v-if="activeScene && activeScene.motion?.type === 'highlight'" class="vp-group">
+              <div class="vp-group-head">
+                <span class="vp-group-label">{{ wb.l('金句内容', 'Highlight') }}</span>
+              </div>
+              <input
+                v-model="activeScene.motion.text"
+                type="text"
+                maxlength="44"
+                class="vp-insp-input"
+                :placeholder="wb.l('主金句', 'Main line')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+              <input
+                v-model="activeScene.motion.keyword"
+                type="text"
+                maxlength="14"
+                class="vp-insp-input"
+                :placeholder="wb.l('荧光笔高亮关键词', 'Keyword to highlight')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+            </div>
+
+            <div v-else-if="activeScene && activeScene.motion?.type === 'steps'" class="vp-group">
+              <div class="vp-group-head">
+                <span class="vp-group-label">{{ wb.l('步骤内容（每行一步）', 'Steps (one per line)') }}</span>
+              </div>
+              <textarea
+                :value="(activeScene.motion.items || []).join('\n')"
+                rows="4"
+                class="vp-insp-textarea"
+                :placeholder="wb.l('每行写一步，最多 4 步', 'Up to 4 lines')"
+                @input="onStepsTextInput"
+              ></textarea>
+            </div>
+
+            <div v-else-if="activeScene && activeScene.motion?.type === 'compare'" class="vp-group">
+              <div class="vp-group-head">
+                <span class="vp-group-label">{{ wb.l('对比项', 'Comparison') }}</span>
+              </div>
+              <input
+                v-model="activeScene.motion.leftLabel"
+                type="text"
+                maxlength="10"
+                class="vp-insp-input"
+                :placeholder="wb.l('误区标签', 'Wrong label')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+              <input
+                v-model="activeScene.motion.leftText"
+                type="text"
+                maxlength="34"
+                class="vp-insp-input"
+                :placeholder="wb.l('划掉的内容', 'Strike text')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+              <input
+                v-model="activeScene.motion.rightLabel"
+                type="text"
+                maxlength="10"
+                class="vp-insp-input"
+                :placeholder="wb.l('正确标签', 'Right label')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+              <input
+                v-model="activeScene.motion.rightText"
+                type="text"
+                maxlength="34"
+                class="vp-insp-input"
+                :placeholder="wb.l('高亮的内容', 'Highlight text')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+            </div>
+
+            <div v-else-if="activeScene && activeScene.motion?.type === 'stat'" class="vp-group">
+              <div class="vp-group-head">
+                <span class="vp-group-label">{{ wb.l('核心数字', 'Stat Metric') }}</span>
+                <span class="vp-coord-readout">{{ activeScene.motion.percent || 82 }}%</span>
+              </div>
+              <input
+                v-model="activeScene.motion.value"
+                type="text"
+                maxlength="14"
+                class="vp-insp-input"
+                :placeholder="wb.l('如 85% / 3倍 / π²/4', 'e.g. 85% / 3x')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+              <input
+                v-model="activeScene.motion.label"
+                type="text"
+                maxlength="26"
+                class="vp-insp-input"
+                :placeholder="wb.l('指标说明', 'Label')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+              <input
+                v-model.number="activeScene.motion.percent"
+                type="range"
+                min="10"
+                max="100"
+                step="2"
+                class="vp-range-slider"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+            </div>
+
+            <div v-else-if="activeScene && activeScene.motion?.type === 'bars'" class="vp-group">
+              <div class="vp-group-head">
+                <span class="vp-group-label">{{ wb.l('柱状数据', 'Bars') }}</span>
+                <button
+                  v-if="(activeScene.motion.items || []).length < 4"
+                  type="button"
+                  class="vp-val-reset"
+                  @click="addBarItem"
+                >
+                  +
+                </button>
+              </div>
+              <div v-for="(bar, bIdx) in (activeScene.motion.items || [])" :key="bIdx" class="vp-bar-edit-row">
+                <input
+                  v-model="bar.label"
+                  type="text"
+                  maxlength="10"
+                  class="vp-insp-input"
+                  :placeholder="wb.l('项名', 'Label')"
+                  @input="renderPreviewAt(previewTimeSec)"
+                />
+                <input
+                  v-model.number="bar.value"
+                  type="number"
+                  min="0"
+                  max="100000"
+                  class="vp-insp-input vp-insp-num"
+                  @input="syncBarDisplay(bar)"
+                />
+                <button
+                  v-if="(activeScene.motion.items || []).length > 2"
+                  type="button"
+                  class="vp-icon-op is-danger"
+                  @click="removeBarItem(bIdx)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div v-else-if="activeScene && activeScene.motion?.type === 'curve'" class="vp-group">
+              <div class="vp-group-head">
+                <span class="vp-group-label">{{ wb.l('曲线形态', 'Curve Shape') }}</span>
+              </div>
+              <input
+                v-model="activeScene.motion.title"
+                type="text"
+                maxlength="22"
+                class="vp-insp-input"
+                :placeholder="wb.l('图表标题', 'Title')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+              <input
+                v-model="activeScene.motion.xLabel"
+                type="text"
+                maxlength="10"
+                class="vp-insp-input"
+                :placeholder="wb.l('横轴标签（如 0 → π）', 'X Axis')"
+                @input="renderPreviewAt(previewTimeSec)"
+              />
+              <div class="vp-curve-presets">
+                <button
+                  v-for="cp in CURVE_PRESETS"
+                  :key="cp.id"
+                  type="button"
+                  class="vp-chip-btn"
+                  @click="applyCurvePreset(cp)"
+                >
+                  {{ cp.label }}
+                </button>
+              </div>
+            </div>
+
+            <!-- 全局镜头转场 -->
+            <div class="vp-group">
+              <div class="vp-group-head">
+                <span class="vp-group-label">{{ wb.l('镜头转场', 'Transition') }}</span>
+              </div>
+              <div id="video-transition-grid" class="vp-trans-grid">
+                <button
+                  v-for="tr in TRANSITION_TYPES"
+                  :key="tr.id"
+                  type="button"
+                  class="vp-chip-btn"
+                  :class="{ 'is-selected': transitionType === tr.id }"
+                  :data-transition="tr.id"
+                  :disabled="exporting"
+                  @click="transitionType = tr.id"
+                >
+                  {{ wb.isEn.value ? tr.labelEn : tr.label }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 属性页 3：配音（AI 音色 + 作者整段真声 + BGM） -->
           <div v-show="inspectorTab === 'voice'" class="vp-insp-section">
             <div class="vp-group">
               <div class="vp-group-head">
@@ -715,6 +932,11 @@ import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } 
 import { NButton, NSelect, NModal } from 'naive-ui';
 import {
   SUBTITLE_STYLES,
+  MOTION_TYPES,
+  TRANSITION_TYPES,
+  CURVE_PRESETS,
+  getMotionLabel,
+  createDefaultMotion,
   clampSceneSpeed,
   getVideoDimensions,
   getSceneDurationSec,
@@ -736,7 +958,6 @@ const DEFAULT_VOICES = [
   { id: 'zh-CN-XiaoyiNeural', label: '晓伊 · 温柔女声', labelEn: 'Xiaoyi (ZH Warm)' },
   { id: 'zh-CN-YunjianNeural', label: '云健 · 稳重男声', labelEn: 'Yunjian (ZH Steady)' },
   { id: 'zh-CN-YunyangNeural', label: '云扬 · 播音男声', labelEn: 'Yunyang (ZH News)' },
-  { id: 'en-US-AvaNeural', label: 'Ava · English', labelEn: 'Ava (EN Female)' },
 ];
 
 const mainGridRef = ref(null);
@@ -819,6 +1040,7 @@ const subtitleStyle = ref('kinetic_pop');
 const subtitleScalePercent = ref(100);
 const subtitleX = ref(0.5);
 const subtitleY = ref(null);
+const transitionType = ref('fade');
 
 const voicePresets = ref(DEFAULT_VOICES);
 const selectedVoice = ref('zh-CN-XiaoxiaoNeural');
@@ -904,7 +1126,7 @@ const itemSelectOptions = computed(() => [
     value: it.id,
     label: it.title || props.wb.l('未命名稿件', 'Untitled'),
   })),
-  { value: '__blank__', label: props.wb.l('空白脚本（手写）', 'Blank Script') },
+  { value: '__blank__', label: props.wb.l('空白脚本', 'Blank Script') },
 ]);
 
 const aiCanClick = computed(() => Boolean(props.wb.connectionView.value?.canGenerateDraft));
@@ -920,8 +1142,14 @@ const activeSceneIndex = computed(() => {
   return hit ? hit.index : Math.max(0, timeline.value.entries.length - 1);
 });
 
+const activeScene = computed(() => scenes.value[activeSceneIndex.value] || null);
+
 const resolvedSubtitleY = computed(() => {
   if (subtitleY.value !== null && Number.isFinite(Number(subtitleY.value))) return Number(subtitleY.value);
+  const sc = activeScene.value;
+  if (sc?.motion?.type && sc.motion.type !== 'none' && !sceneImages.has(sc.id)) {
+    return aspectRatio.value === '16:9' ? 0.84 : 0.80;
+  }
   const meta = SUBTITLE_STYLES.find(s => s.id === subtitleStyle.value);
   return meta ? meta.defaultY : 0.78;
 });
@@ -947,6 +1175,9 @@ function makeScene(raw = {}) {
     badge: String(raw.badge || ''),
     visualText: String(raw.visualText ?? raw.headline ?? ''),
     narration: String(raw.narration || ''),
+    motion: raw.motion && typeof raw.motion === 'object'
+      ? structuredClone(raw.motion)
+      : { type: 'none' },
     speed: clampSceneSpeed(raw.speed ?? 1.0),
     imageName: '',
     audioSource: 'none', // 'none' | 'tts' | 'upload' | 'record'
@@ -1064,6 +1295,8 @@ function renderPreviewAt(timeSec) {
     subtitleScale: subtitleScalePercent.value / 100,
     subtitleX: subtitleX.value,
     subtitleY: subtitleY.value,
+    transitionType: transitionType.value,
+    isStaticPreview: !isPlaying.value && Math.abs(timeSec - entry.startSec) <= 0.42,
     showSubtitleGuides: !isPlaying.value && (hoveringSubtitle.value || draggingSubtitle.value),
     snapCenterX: draggingSubtitle.value && snapCenterX.value,
   });
@@ -1185,6 +1418,63 @@ function setSubtitlePresetPos(nx, ny) {
 function resetSubtitlePosition() {
   subtitleX.value = 0.5;
   subtitleY.value = null;
+  renderPreviewAt(previewTimeSec.value);
+}
+
+// ---------- 动画积木编辑 ----------
+function openSceneMotion(idx) {
+  jumpToScene(idx);
+  inspectorTab.value = 'motion';
+}
+
+function setActiveSceneMotionType(type) {
+  const sc = activeScene.value;
+  if (!sc) return;
+  if (sc.motion?.type === type) return;
+  sc.motion = createDefaultMotion(type, sc);
+  renderPreviewAt(previewTimeSec.value);
+}
+
+function onStepsTextInput(ev) {
+  const sc = activeScene.value;
+  if (!sc || sc.motion?.type !== 'steps') return;
+  sc.motion.items = String(ev.target.value || '')
+    .split('\n')
+    .map(s => s.trim().slice(0, 34))
+    .filter(Boolean)
+    .slice(0, 4);
+  renderPreviewAt(previewTimeSec.value);
+}
+
+function syncBarDisplay(bar) {
+  const val = Math.max(0, Number(bar.value) || 0);
+  bar.value = val;
+  bar.display = String(val);
+  renderPreviewAt(previewTimeSec.value);
+}
+
+function addBarItem() {
+  const sc = activeScene.value;
+  if (!sc || sc.motion?.type !== 'bars') return;
+  if (!Array.isArray(sc.motion.items)) sc.motion.items = [];
+  if (sc.motion.items.length >= 4) return;
+  sc.motion.items.push({ label: `项 ${sc.motion.items.length + 1}`, value: 60, display: '60' });
+  renderPreviewAt(previewTimeSec.value);
+}
+
+function removeBarItem(idx) {
+  const sc = activeScene.value;
+  if (!sc || sc.motion?.type !== 'bars' || (sc.motion.items || []).length <= 2) return;
+  sc.motion.items.splice(idx, 1);
+  renderPreviewAt(previewTimeSec.value);
+}
+
+function applyCurvePreset(preset) {
+  const sc = activeScene.value;
+  if (!sc || sc.motion?.type !== 'curve') return;
+  sc.motion.points = [...preset.points];
+  sc.motion.xLabel = preset.xLabel;
+  if (!sc.motion.title) sc.motion.title = preset.label;
   renderPreviewAt(previewTimeSec.value);
 }
 
@@ -1420,9 +1710,9 @@ function jumpToScene(idx) {
 // ---------- 分镜编辑 ----------
 function addScene() {
   scenes.value.push(makeScene({
-    badge: `第 ${scenes.value.length + 1} 幕`,
+    badge: '',
     visualText: '',
-    narration: '这里写这一幕的口播内容。',
+    narration: '',
   }));
   nextTick(() => jumpToScene(scenes.value.length - 1));
 }
@@ -1459,9 +1749,15 @@ function clearAllSceneAssets() {
   }
 }
 
-async function runStoryboard(mode = 'local') {
-  const art = selectedArticle.value;
+let storyboardSeq = 0;
+
+async function runStoryboard(mode = 'local', explicitItemId = null) {
+  const targetId = explicitItemId || selectedItemId.value;
+  const art = targetId && targetId !== '__blank__'
+    ? availableArticles.value.find(it => it.id === targetId) || null
+    : null;
   if (!art?.id) return;
+  const seq = ++storyboardSeq;
   pausePreview();
   videoError.value = '';
   generatingStoryboard.value = true;
@@ -1471,6 +1767,7 @@ async function runStoryboard(mode = 'local') {
       method: 'POST',
       body: { mode, aspectRatio: aspectRatio.value },
     });
+    if (seq !== storyboardSeq) return;
     clearAllSceneAssets();
     scenes.value = (res.scenes || []).map(sc => makeScene(sc));
     previewTimeSec.value = 0;
@@ -1478,31 +1775,49 @@ async function runStoryboard(mode = 'local') {
       props.wb.showToast(props.wb.l(`AI 已拆镜（${scenes.value.length} 幕）`, `AI storyboard ready (${scenes.value.length} scenes)`));
     }
     await nextTick();
-    renderPreviewAt(0.35);
+    renderPreviewAt(0);
   } catch (err) {
-    videoError.value = err?.message || '分镜生成失败。';
+    if (seq === storyboardSeq) {
+      videoError.value = err?.message || '分镜生成失败。';
+    }
   } finally {
-    generatingStoryboard.value = false;
+    if (seq === storyboardSeq) {
+      generatingStoryboard.value = false;
+    }
   }
 }
 
+function clearExportedMp4() {
+  if (exportedUrl.value) {
+    URL.revokeObjectURL(exportedUrl.value);
+    exportedUrl.value = '';
+  }
+  exportedSizeBytes.value = 0;
+  exportModalOpen.value = false;
+}
+
 async function onItemSelectChange(val) {
+  selectedItemId.value = val;
   pausePreview();
   stopRecordingIfActive();
   videoError.value = '';
+  clearAllSceneAssets();
+  clearBgMedia();
+  clearBgm();
+  clearMasterVoice();
+  clearExportedMp4();
+  previewTimeSec.value = 0;
   if (val === '__blank__') {
-    clearAllSceneAssets();
-    scenes.value = [
-      makeScene({ badge: '开场', narration: '先抛出一句让人停下来看的核心观点。' }),
-      makeScene({ badge: '重点', narration: '用两三句自然口语把关键方法讲清楚。' }),
-      makeScene({ badge: '结尾', narration: '最后留一句行动建议或互动问题。' }),
-    ];
-    previewTimeSec.value = 0;
+    storyboardSeq += 1;
+    scenes.value = [makeScene({ badge: '', visualText: '', narration: '' })];
     await nextTick();
-    renderPreviewAt(0.35);
+    renderPreviewAt(0);
     return;
   }
-  await runStoryboard('local');
+  scenes.value = [];
+  await nextTick();
+  renderPreviewAt(0);
+  await runStoryboard('local', val);
 }
 
 // ---------- AI 配音合成 ----------
@@ -1918,6 +2233,7 @@ async function runExportMp4() {
       subtitleScale: subtitleScalePercent.value / 100,
       subtitleX: subtitleX.value,
       subtitleY: subtitleY.value,
+      transitionType: transitionType.value,
       onProgress: p => {
         const pct = Math.round(p * 100);
         exportProgress.value = 0.30 + p * 0.70;
@@ -1951,18 +2267,27 @@ function downloadExportedMp4() {
 
 // ---------- 初始化与生命周期 ----------
 let bootstrapped = false;
+let lastWbSelectedId = '';
 async function ensureBootstrapped() {
+  const articles = availableArticles.value;
+  const wbSel = String(props.wb.selectedId.value || '');
   if (bootstrapped) {
+    // 若用户在创作空间/待写选题切了另一篇带正文的文章，回到视频制作时自动切过去
+    if (wbSel && wbSel !== lastWbSelectedId && wbSel !== selectedItemId.value && articles.some(a => a.id === wbSel)) {
+      lastWbSelectedId = wbSel;
+      await onItemSelectChange(wbSel);
+      return;
+    }
     await nextTick();
     renderPreviewAt(previewTimeSec.value);
     return;
   }
-  const articles = availableArticles.value;
+  lastWbSelectedId = wbSel;
   if (articles.length) {
-    const preferred = articles.find(a => a.id === props.wb.selectedId.value) || articles[0];
+    const preferred = articles.find(a => a.id === wbSel) || articles[0];
     selectedItemId.value = preferred.id;
     bootstrapped = true;
-    await runStoryboard('local');
+    await runStoryboard('local', preferred.id);
   } else {
     selectedItemId.value = '__blank__';
     bootstrapped = true;
@@ -1985,7 +2310,7 @@ watch(availableArticles, async list => {
   }
 });
 
-watch([aspectRatio, themeId, subtitleStyle, subtitleScalePercent, subtitleX, subtitleY], async () => {
+watch([aspectRatio, themeId, subtitleStyle, subtitleScalePercent, subtitleX, subtitleY, transitionType], async () => {
   await nextTick();
   renderPreviewAt(previewTimeSec.value);
 });
@@ -1999,6 +2324,9 @@ onMounted(async () => {
     const res = await props.wb.request('/api/tts/voices');
     if (Array.isArray(res?.voices) && res.voices.length) {
       voicePresets.value = res.voices;
+      if (selectedVoice.value !== 'none' && !res.voices.some(v => v.id === selectedVoice.value)) {
+        selectedVoice.value = res.voices[0].id;
+      }
     }
   } catch { /* 回退内置声线 */ }
 
@@ -2056,29 +2384,6 @@ onBeforeUnmount(() => {
 
 .vp-item-select {
   width: clamp(220px, 23vw, 360px);
-}
-
-.vp-theme-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.vp-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  display: inline-block;
-}
-
-.vp-dot--dark {
-  background: #0f172a;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-}
-
-.vp-dot--light {
-  background: #ffffff;
-  border: 1px solid rgba(15, 23, 42, 0.28);
 }
 
 .vp-error-bar {
@@ -2553,11 +2858,98 @@ onBeforeUnmount(() => {
 /* 右栏：属性检查器 */
 .vp-inspector-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   padding: 6px;
   gap: 4px;
   border-bottom: 1px solid var(--divider);
   flex-shrink: 0;
+}
+
+.vp-motion-chip {
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.vp-motion-chip.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.vp-motion-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.vp-insp-input,
+.vp-insp-textarea {
+  width: 100%;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+}
+
+.vp-insp-input:focus,
+.vp-insp-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-surface);
+}
+
+.vp-insp-textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.vp-bar-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vp-insp-num {
+  width: 72px;
+  flex-shrink: 0;
+}
+
+.vp-curve-presets,
+.vp-trans-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.vp-curve-presets .vp-chip-btn,
+.vp-trans-grid .vp-chip-btn {
+  justify-content: center;
+  padding: 5px 6px;
+}
+
+.vp-chip-btn.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
 }
 
 .vp-insp-tab {

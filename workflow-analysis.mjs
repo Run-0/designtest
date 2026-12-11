@@ -1,5 +1,6 @@
 import { InputError, report } from './domain.mjs';
 import { packActivePlaybook, selectMaterials, assertAiReady } from './workflow-rag.mjs';
+import { normalizeMotion, inferMotionForScene } from './video-tts.mjs';
 
 // 从流式输出的未闭合 JSON 文本中实时提取顶层字符串字段（如 title / body），供前端打字机展示。
 export function extractPartialJsonStringFields(raw, keys = ['title', 'body']) {
@@ -658,7 +659,7 @@ export async function generateVideoStoryboard(ai, state, item, { aspectRatio = '
     `<task>\n请把下面这篇创作者草稿改写成 4 到 6 幕“剪映/抖音高赞全屏大字口播风”短视频分镜脚本，适配 ${ratio}。\n</task>`,
     `<account_context>\n发布平台：${platform}\n表达语气：${tone}\n</account_context>`,
     `<draft>\n标题：${cleanTitle}\n\n正文：\n${currentBody.slice(0, 4200)}\n</draft>`,
-    `<output_rule>\n严格遵守以下要求：\n1. 绝不编造或改错草稿里的原题、公式、答案和客观事实；\n2. 画面与口播分工清晰、绝不重复啰嗦：\n   - visualText（选填，0到28字）：只放适合定格在画面上方的“视觉锚点”，例如核心数学公式（∫₀^π x·sinx/(1+cos²x) dx）或极短金句（如 答案：π²/4）；不需要定格公式/金句的幕请留空字符串 ""，让画面完全留给全屏弹跳大字！\n   - narration（必填，15到85字）：写成真人主播张嘴就能顺畅念出的自然短句口语，**绝对禁止出现数学符号（∫/π/²/·）、方括号【】、Markdown或LaTeX代码**——必须写成口语读法（如“从零到派”、“四分之派的平方”、“先令 t 等于派减 x”），多用短逗句制造爽快节奏；\n3. 只返回一个严格 JSON 对象：{"status":"storyboard","scenes":[{"badge":"2到6字小标签，如 开场/原题/秒杀关键/答案","visualText":"选填画面锚点或公式（可为空字符串）","narration":"自然口语短句旁白（供配音与全屏逐词弹跳大字展示）"}]}。\n4. scenes 数量为 4 到 6 条。\n</output_rule>`,
+    `<output_rule>\n严格遵守以下要求：\n1. 绝不编造或改错草稿里的原题、公式、数据、答案和客观事实；\n2. 画面动效与口播分工清晰：\n   - visualText（选填，0到28字）：只放上方短标题或公式锚点，若本幕已配 motion 图形动画可留空 "" 避免文字重复；\n   - narration（必填，15到85字）：真人主播顺口自然短句口语，**禁止数学符号（∫/π/²/·）、方括号【】、Markdown或LaTeX**（如写成“从零到派”、“四分之派的平方”）；\n   - motion（必填，按本幕语义从 6 种跨行业动态积木中挑选最贴合的 1 种，相邻两幕尽量错开类型增加节奏感）：\n     * 荧光笔金句：{"type":"highlight","text":"10到24字金句","keyword":"3到8字高亮关键词"}\n     * 逐步推导/流程：{"type":"steps","items":["步骤1","步骤2","步骤3"]}（2到4条，每条≤24字）\n     * 正反对比：{"type":"compare","leftLabel":"常见误区","leftText":"错法≤22字","rightLabel":"正确做法","rightText":"对法≤22字"}\n     * 大数字冲击：{"type":"stat","value":"85%或3倍或π²/4","label":"核心说明≤18字","percent":85}\n     * 动态柱状图：{"type":"bars","items":[{"label":"项A","value":30,"display":"30%"},{"label":"项B","value":85,"display":"85%"}]}（2到4项）\n     * 一笔画曲线：{"type":"curve","title":"曲线标题","xLabel":"横轴","points":[0,35,70,100,70,35,0],"fill":true}（6到11个0~100整数）\n     * 纯字幕留白：{"type":"none"}\n3. 只返回一个严格 JSON 对象：{"status":"storyboard","scenes":[{"badge":"2到6字小标签","visualText":"","narration":"口播短句","motion":{...}}]}。\n4. scenes 数量为 4 到 6 条。\n</output_rule>`,
   ].join('\n\n');
 
   const response = await ai.chat([
@@ -685,12 +686,15 @@ export async function generateVideoStoryboard(ai, state, item, { aspectRatio = '
       const visualText = String(sc.visualText ?? sc.headline ?? '').trim().slice(0, 48);
       const narration = String(sc.narration || '').replace(/\[\d+\]/g, '').trim().slice(0, 260);
       if (!visualText && !narration) return null;
+      const fallbackMotion = inferMotionForScene({ badge, visualText, rawText: visualText || narration, narration, index: idx });
+      const motion = normalizeMotion(sc.motion, fallbackMotion);
       return {
         badge,
         visualText,
         headline: visualText || narration.slice(0, 18),
         points: [],
         narration: narration || visualText,
+        motion,
       };
     })
     .filter(Boolean);

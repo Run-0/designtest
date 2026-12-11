@@ -656,8 +656,8 @@ const PAGE_SCRIPT = String.raw`async () => {
     if (document.querySelectorAll('#video-timeline-track .vp-track-clip').length < 2) {
       throw new Error('底部镜头轨道条未渲染对应镜头块');
     }
-    if (document.querySelectorAll('#video-quick-theme [data-theme]').length !== 2) {
-      throw new Error('视频背景预设应精简为深黑/纯白 2 项');
+    if ($('#video-quick-theme')) {
+      throw new Error('顶部操作栏不应再保留重复的深黑/纯白背景切换');
     }
     if (document.querySelectorAll('#video-subtitle-style-grid [data-subtitle-style]').length !== 8) {
       throw new Error('字幕风格网格应展示 8 种样式');
@@ -665,10 +665,40 @@ const PAGE_SCRIPT = String.raw`async () => {
     if (!$('#video-subtitle-size-slider') || !document.querySelector('.vp-scene-speed-slider') || !$('#video-export-mp4-btn') || !$('#video-preview-play-btn')) {
       throw new Error('缺少字幕字号滑块、单幕倍速滑块、预览播放或导出 MP4 按钮');
     }
+    $('[data-inspector-tab="motion"]').click();
+    await waitFor(() => document.querySelectorAll('#video-motion-grid [data-motion-type]').length === 7 && document.querySelectorAll('#video-transition-grid [data-transition]').length === 4, '动画属性页未展示 7 种动效卡片与 4 种转场按钮');
+    $('[data-motion-type="compare"]').click();
+    await waitFor(() => $('[data-motion-type="compare"]').classList.contains('active'), '切换正反对比动画未生效');
     $('[data-inspector-tab="voice"]').click();
     await waitFor(() => shown($('#video-voice-select')) && shown($('#video-upload-my-voice-btn')) && shown($('#video-record-my-voice-btn')), '配音属性页缺少 AI 声线或真声导入/录音按钮');
+    const visibleSelectOpts = () => [...document.querySelectorAll('.n-base-select-option')].filter(el => el.getBoundingClientRect().height > 0);
+    $('#video-voice-select .n-base-selection').click();
+    await waitFor(() => visibleSelectOpts().length >= 5, '配音声线下拉未展开');
+    const voiceLabels = visibleSelectOpts().map(el => el.textContent.trim()).join(' | ');
+    if (voiceLabels.includes('English') || voiceLabels.includes('Ava')) {
+      throw new Error('配音列表不应再包含无法朗读中文的英文声线：' + voiceLabels);
+    }
+    visibleSelectOpts()[0].click();
+    await new Promise(r => setTimeout(r, 150));
     $('[data-inspector-tab="bg"]').click();
     await waitFor(() => document.querySelectorAll('#video-theme-grid [data-theme-card]').length === 2, '背景属性页应只保留黑白两张色卡');
+    // 切换至「空白脚本」（无「手写」后缀），应彻底清空为 1 幕真空白分镜
+    $('#video-item-select .n-base-selection').click();
+    await waitFor(() => visibleSelectOpts().some(el => el.textContent.trim() === '空白脚本'), '稿件下拉未显示「空白脚本」选项');
+    visibleSelectOpts().find(el => el.textContent.trim() === '空白脚本').click();
+    await waitFor(() => {
+      const cards = document.querySelectorAll('#video-scenes-list .vp-scene-card');
+      if (cards.length !== 1) return false;
+      const badgeVal = cards[0].querySelector('.vp-badge-input')?.value || '';
+      const narVal = cards[0].querySelector('.vp-narration-input')?.value || '';
+      return badgeVal === '' && narVal === '';
+    }, '切换到空白脚本后未彻底清空为 1 幕空白分镜');
+    await waitFor(() => visibleSelectOpts().length === 0, '稿件下拉菜单未收起');
+    // 再切回文章，验证分镜立即切换为新文章内容不残留空白
+    $('#video-item-select .n-base-selection').click();
+    await waitFor(() => visibleSelectOpts().some(el => el.textContent.trim() !== '空白脚本'), '稿件下拉未显示文章项');
+    visibleSelectOpts().find(el => el.textContent.trim() !== '空白脚本').click();
+    await waitFor(() => document.querySelectorAll('#video-scenes-list .vp-scene-card').length >= 2, '切换回文章后视频分镜未刷新为目标文章内容');
   });
 
   await step('登记发布网址并验证创作空间不再残留已发布文章', async () => {

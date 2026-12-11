@@ -4,14 +4,15 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { VOICE_PRESETS, cleanNarrationForSpeech, normalizeSpeechText, synthesizeSpeech, buildLocalStoryboard } from '../video-tts.mjs';
+import { VOICE_PRESETS, cleanNarrationForSpeech, normalizeSpeechText, synthesizeSpeech, buildLocalStoryboard, normalizeMotion, inferMotionForScene } from '../video-tts.mjs';
 import { generateVideoStoryboard } from '../ai-workflow.mjs';
 import { createInitialState } from '../domain.mjs';
 import { createApp } from '../server.mjs';
 import { loadRuntimeConfig } from '../env-config.mjs';
 
 test('video-tts：声线白名单、参数边界拦截与模拟语音流正常关闭', async () => {
-  assert.ok(VOICE_PRESETS.length >= 5);
+  assert.equal(VOICE_PRESETS.length, 5);
+  assert.equal(VOICE_PRESETS.some(v => v.id === 'en-US-AvaNeural'), false, '已移除无法念中文的纯英文音色');
   assert.equal(cleanNarrationForSpeech('**重点**[1] `code` 测试'), '重点 code 测试');
   const mathSpoken = normalizeSpeechText('【原题】计算 ∫₀^π x·sinx/(1+cos²x) dx，答案 π²/4');
   assert.match(mathSpoken, /先看原题/);
@@ -221,4 +222,40 @@ test('videoStudioEngine 精简双色背景、单幕独立倍速与 WSOLA 保调�
   assert.ok(Math.abs(slower.length - Math.round(sr / 0.75)) <= 48);
   assert.ok(faster.every(v => Number.isFinite(v) && v >= -1 && v <= 1));
   assert.ok(slower.every(v => Number.isFinite(v) && v >= -1 && v <= 1));
+});
+
+test('videoMotionGraphics 与后端跨行业动效积木自动选配及清洗正常', async () => {
+  const mg = await import('../frontend/src/utils/videoMotionGraphics.js');
+  assert.equal(mg.MOTION_TYPES.length, 7);
+  assert.equal(mg.TRANSITION_TYPES.length, 4);
+  assert.equal(mg.CURVE_PRESETS.length, 4);
+
+  for (const mt of mg.MOTION_TYPES) {
+    const def = mg.createDefaultMotion(mt.id, { badge: '要点', visualText: '效率翻3倍', narration: '第一步拆解目标，第二步执行。' });
+    assert.equal(def.type, mt.id);
+    const cleaned = normalizeMotion(def);
+    assert.equal(cleaned.type, mt.id);
+  }
+
+  // 非法输入自动兜底为 none 或 fallback
+  assert.equal(normalizeMotion({ type: 'hack_script', evil: true }).type, 'none');
+
+  // 跨行业智能匹配：数学题 + 职场效率文均能按语义匹配不同动效
+  const mathScenes = buildLocalStoryboard({
+    title: '考研积分 | sin x 定积分面积',
+    body: '【原题】求 ∫₀^π sin x dx\n\n【注意】不要在负负得正时漏掉括号，先写括号再代值。\n\n【最终答案】2',
+  });
+  assert.equal(mathScenes[0].motion.type, 'highlight');
+  assert.equal(mathScenes[1].motion.type, 'curve');
+  assert.equal(mathScenes[2].motion.type, 'compare');
+  assert.equal(mathScenes[3].motion.type, 'stat');
+
+  const workMotion = inferMotionForScene({
+    badge: '效率提升',
+    visualText: '周报耗时下降 75%',
+    rawText: '用结构化模板后周报耗时下降 75%',
+    index: 2,
+  });
+  assert.equal(workMotion.type, 'stat');
+  assert.equal(workMotion.value, '75%');
 });
