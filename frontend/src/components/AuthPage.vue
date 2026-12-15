@@ -13,10 +13,9 @@
       <div class="auth-card" :class="{ 'is-liquid': wb.prefs.liquidGlass }" role="region" aria-labelledby="auth-page-title">
         <header class="auth-brand">
           <div class="auth-logo" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3l2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4z" />
-            </svg>
+            <OrdoLogo :size="40" :stroke-width="4.8" />
           </div>
+          <span class="auth-brand-name">Ordo</span>
           <h1 id="auth-page-title" class="auth-title">{{ viewTitle }}</h1>
         </header>
 
@@ -270,6 +269,7 @@
 import { reactive, ref, computed, onBeforeUnmount } from 'vue';
 import { NInput, NButton } from 'naive-ui';
 import SliderCaptchaModal from './SliderCaptchaModal.vue';
+import OrdoLogo from './OrdoLogo.vue';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -505,20 +505,26 @@ function submitReset() {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  margin-bottom: 28px;
+  gap: 8px;
+  margin-bottom: 26px;
 }
 
 .auth-logo {
-  width: 42px;
-  height: 42px;
-  border-radius: 13px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid var(--accent-border);
+  width: 48px;
+  height: 48px;
+  color: var(--text-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.auth-brand-name {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  line-height: 1;
+  margin-bottom: 4px;
 }
 
 .auth-title {

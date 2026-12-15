@@ -32,8 +32,8 @@ export function normalizeLocale(val) {
 }
 
 export function getPageTitle(page, locale = 'zh-CN') {
-  if (locale === 'en-US') return PAGE_NAMES_EN[page] || PAGE_NAMES[page] || 'Workbench';
-  return PAGE_NAMES[page] || '内容运营工作台';
+  if (locale === 'en-US') return PAGE_NAMES_EN[page] || PAGE_NAMES[page] || 'Ordo';
+  return PAGE_NAMES[page] || 'Ordo';
 }
 
 export function getStatusLabel(status, locale = 'zh-CN') {

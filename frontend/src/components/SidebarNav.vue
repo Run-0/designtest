@@ -1,16 +1,25 @@
 <template>
   <aside id="sidebar" class="sidebar" :class="{ 'is-collapsed': collapsed }" :aria-label="l('主导航', 'Main navigation')">
     <div class="sidebar-top">
+      <div v-if="!collapsed" class="sidebar-brand" aria-label="Ordo">
+        <OrdoLogo :size="22" class="sidebar-brand-logo" />
+        <span class="sidebar-brand-name">Ordo</span>
+      </div>
       <n-tooltip placement="right" :disabled="!collapsed" :delay="60" :duration="80">
         <template #trigger>
           <button
             id="toggle-sidebar-btn"
-            class="icon-btn"
+            class="icon-btn sidebar-toggle-btn"
+            :class="{ 'is-collapsed-brand': collapsed }"
             type="button"
             :aria-label="collapsed ? l('展开侧边栏', 'Expand sidebar') : l('收起侧边栏', 'Collapse sidebar')"
             @click="$emit('toggle-collapse')"
           >
-            <AppIcon name="sidebar" />
+            <template v-if="collapsed">
+              <OrdoLogo :size="22" class="collapsed-brand-icon" />
+              <AppIcon name="sidebar" class="collapsed-expand-icon" />
+            </template>
+            <AppIcon v-else name="sidebar" />
           </button>
         </template>
         {{ l('展开侧边栏', 'Expand sidebar') }}
@@ -210,6 +219,7 @@
 import { ref, watch } from 'vue';
 import { NTooltip } from 'naive-ui';
 import AppIcon from './AppIcon.vue';
+import OrdoLogo from './OrdoLogo.vue';
 import { useLiquidNavPill } from '../composables/useLiquidNavPill.js';
 
 const props = defineProps({

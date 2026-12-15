@@ -138,9 +138,24 @@ const activeThemeOverrides = computed(() => buildThemeOverrides({
   fontSize: wb.prefs.fontSize,
 }));
 
-const LIQUID_BTN_SELECTOR = '.n-button:not(.n-button--disabled), .pref-seg-btn, .filter-pill-btn, .ios-seg-btn, .diag-history-chip, .icon-btn, #open-settings-modal';
+const LIQUID_BTN_SELECTOR = '.n-button:not(.n-button--disabled), .n-base-selection:not(.n-base-selection--disabled), .pref-seg-btn, .filter-pill-btn, .ios-seg-btn, .diag-history-chip, .icon-btn, #open-settings-modal';
 let glassRaf = 0;
 let activeLiquidBtn = null;
+const switchMorphTimers = new WeakMap();
+
+function triggerLiquidSwitchMorph(event) {
+  if (!wb.prefs.liquidGlass) return;
+  const sw = event.target?.closest?.('.n-switch:not(.n-switch--disabled)');
+  if (!sw) return;
+  const prev = switchMorphTimers.get(sw);
+  if (prev) window.clearTimeout(prev);
+  sw.classList.add('lg-switch-morphing');
+  const timer = window.setTimeout(() => {
+    sw.classList.remove('lg-switch-morphing');
+    switchMorphTimers.delete(sw);
+  }, 360);
+  switchMorphTimers.set(sw, timer);
+}
 
 function resetLiquidBtn(el) {
   if (!el) return;
@@ -240,6 +255,8 @@ onMounted(() => {
   window.addEventListener('beforeunload', onBeforeUnload);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('pointermove', onGlassPointerMove, { passive: true });
+  document.addEventListener('pointerdown', triggerLiquidSwitchMorph, { passive: true });
+  document.addEventListener('click', triggerLiquidSwitchMorph, { passive: true });
   document.addEventListener('pointerleave', onGlassPointerLeaveDoc, { passive: true });
   wb.boot();
 });
@@ -251,6 +268,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', onBeforeUnload);
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('pointermove', onGlassPointerMove);
+  document.removeEventListener('pointerdown', triggerLiquidSwitchMorph);
+  document.removeEventListener('click', triggerLiquidSwitchMorph);
   document.removeEventListener('pointerleave', onGlassPointerLeaveDoc);
   if (activeLiquidBtn) resetLiquidBtn(activeLiquidBtn);
   if (glassRaf) window.cancelAnimationFrame(glassRaf);

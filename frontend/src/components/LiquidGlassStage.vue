@@ -4,16 +4,16 @@
     <GlassFilter
       id="lg-pill-filter"
       mode="prominent"
-      :displacement-scale="46"
-      :aberration-intensity="2.6"
+      :displacement-scale="54"
+      :aberration-intensity="3.2"
       :width="240"
       :height="44"
     />
     <GlassFilter
       id="lg-btn-filter"
       mode="standard"
-      :displacement-scale="34"
-      :aberration-intensity="2.0"
+      :displacement-scale="38"
+      :aberration-intensity="2.4"
       :width="180"
       :height="40"
     />

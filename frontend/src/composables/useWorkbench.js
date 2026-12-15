@@ -178,8 +178,7 @@ export function useWorkbench() {
       locale: prefs.locale,
     });
     if (typeof document !== 'undefined') {
-      const suffix = prefs.locale === 'en-US' ? 'AI Operations Workbench' : '内容运营工作台';
-      document.title = `${getPageTitle(page.value, prefs.locale)} · ${suffix}`;
+      document.title = `${getPageTitle(page.value, prefs.locale)} · Ordo`;
     }
     try {
       window.localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs }));
@@ -850,7 +849,7 @@ export function useWorkbench() {
       allowApprovedView.value = false;
     }
     page.value = targetPage;
-    document.title = `${getPageTitle(targetPage, prefs.locale)} · ${prefs.locale === 'en-US' ? 'AI Operations Workbench' : '内容运营工作台'}`;
+    document.title = `${getPageTitle(targetPage, prefs.locale)} · Ordo`;
     if (options.updateHistory !== false && window.location.hash !== `#${targetPage}`) {
       window.history.pushState(null, '', `#${targetPage}`);
     }
@@ -914,7 +913,7 @@ export function useWorkbench() {
     if (!item || !editorDirty.value) return;
     const title = editorTitle.value.trim();
     const body = editorBody.value;
-    if (!title || !body.trim()) throw new Error('请填写标题和正文后再保存。');
+    if (!title) throw new Error('请填写标题后再保存。');
     if (item.status === 'published') throw new Error('已发布内容不能修改。');
     await writeState(
       `/api/items/${encodeURIComponent(item.id)}`,
@@ -927,7 +926,7 @@ export function useWorkbench() {
   async function enterWorkspace() {
     loadConnectionStatus();
     state.value = validateState(await request('/api/state'));
-    document.title = `${PAGE_NAMES[page.value]} · 内容运营工作台`;
+    document.title = `${getPageTitle(page.value, prefs.locale)} · Ordo`;
     syncEditorFromCurrent(true);
     if (page.value === 'report' || page.value === 'diagnose') loadReport();
   }
@@ -989,7 +988,7 @@ export function useWorkbench() {
     if (res?.claimedLegacy) {
       showToast('注册成功：已绑定管理员并继承原有本地创作资料');
     } else {
-      showToast('欢迎加入内容运营工作台');
+      showToast(l('欢迎加入 Ordo', 'Welcome to Ordo'));
     }
     return res;
   }
