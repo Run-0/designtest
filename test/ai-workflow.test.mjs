@@ -17,6 +17,7 @@ import {
   diagnosePerformanceWithAi,
   refineAiDraft,
   extractPartialJsonStringFields,
+  buildEvidencePack,
 } from '../ai-workflow.mjs';
 
 // 全部为模拟响应与隔离目录；不调用外部模型、不读取真实数据或凭据。
@@ -1251,4 +1252,221 @@ test('generateAiDraft 与 refineAiDraft：真实透传发布平台与选填写�
   const refinePrompt = f.chats[2].messages[1].content;
   assert.match(refinePrompt, /发布平台：B站/);
   assert.match(refinePrompt, /写作要求与禁忌：控制在 300 字以内/);
+});
+
+test('buildEvidencePack：统一 E1/E2 依据包三档分级（strong/weak/none）与无关绑定拦截', () => {
+  const sources = [
+    {
+      id: 's1',
+      kind: 'user',
+      title: '声译通桌面端界面布局笔记',
+      content: '声译通是一款录音整理软件，主界面采用深灰配色，左侧显示文件夹树，右侧显示音频波形图，支持拖拽导入 MP3 和 WAV 文件。',
+    },
+    {
+      id: 's2',
+      kind: 'user',
+      title: '轻记笔记 2.4 官方更新说明摘录',
+      content: '轻记笔记 2.4 支持离线本地 SQLite 保存，支持一键导出 Markdown，免费版最多绑定 3 个设备，本地历史快照保留 72 小时。',
+    },
+  ];
+
+  // 1) strong：充分匹配
+  const strongPack = buildEvidencePack(
+    sources,
+    ['轻记笔记 2.4 版值得大学生用吗？三个核实要点', '围绕离线本地存储、Markdown 导出以及免费版设备上限'],
+    { purpose: 'draft', subjectText: '轻记笔记 2.4 版值得大学生用吗？三个核实要点' },
+  );
+  assert.equal(strongPack.grade, 'strong');
+  assert.ok(strongPack.items.length >= 1);
+  assert.equal(strongPack.items[0].id, 'E1');
+  assert.equal(strongPack.items[0].sourceType, 'knowledge');
+  assert.ok(strongPack.termCoverage >= 0.2);
+
+  // 2) weak：仅沾到产品名，缺少免费额度/粤语/准确率等核心依据
+  const weakPack = buildEvidencePack(
+    sources,
+    ['声译通 Pro 2026 版免费额度与粤语识别准确率实测', '对比免费转写分钟数、月费价格及粤语方言识别准确率'],
+    { purpose: 'draft', subjectText: '声译通 Pro 2026 版免费额度与粤语识别准确率实测' },
+  );
+  assert.equal(weakPack.grade, 'weak');
+  assert.ok(weakPack.missingTerms.length >= 1, '弱依据时应指明缺失关键词');
+
+  // 3) none：完全无关
+  const nonePack = buildEvidencePack(
+    sources,
+    ['维生素 D 缺乏该每天补多少国际单位？附血检判断标准'],
+    { purpose: 'draft' },
+  );
+  assert.equal(nonePack.grade, 'none');
+  assert.equal(nonePack.items.length, 0);
+
+  // 4) 显式绑定了风马牛不相及的资料：不能靠首段兜底伪装成 strong
+  const wrongBoundPack = buildEvidencePack(
+    sources,
+    ['维生素 D 缺乏血检判断标准与补充剂量'],
+    { purpose: 'draft', boundSources: [sources[0]], subjectText: '维生素 D 缺乏血检判断标准与补充剂量' },
+  );
+  assert.equal(wrongBoundPack.grade, 'weak');
+  assert.equal(wrongBoundPack.topScore, 0);
+});
+
+test('generateAiDraft 弱依据关卡：默认零费用拦截返回 weak_evidence，确认 allowWeakEvidence 后生成并标弱依据', async t => {
+  const f = await fixture(t);
+  f.state.sources = [
+    {
+      id: 'src-ui',
+      kind: 'user',
+      title: '声译通桌面端界面布局笔记',
+      content: '声译通是一款录音整理软件，主界面采用深灰配色，左侧显示文件夹树，右侧显示音频波形图。',
+    },
+  ];
+  f.item = {
+    id: 'item-weak',
+    title: '声译通 Pro 2026 版免费额度与粤语识别准确率实测',
+    angle: '对比声译通 Pro 2026 版的免费转写分钟数、月费价格及粤语方言识别准确率',
+    status: 'idea',
+    body: '',
+    sourceIds: ['src-ui'],
+  };
+
+  // 1) 未确认时：零费用直接拦下，不调用模型
+  await assert.rejects(
+    generateAiDraft(f.ai, f.state, f.item),
+    err => {
+      assert.equal(err.code, 'weak_evidence');
+      assert.equal(err.status, 422);
+      assert.equal(err.details?.grade, 'weak');
+      assert.equal(err.details?.canProceedWithWeakEvidence, true);
+      assert.ok(Array.isArray(err.details?.evidence?.items));
+      return true;
+    },
+  );
+  assert.equal(f.chats.length, 0, '已绑定资料弱依据拦停时必须零模型调用');
+
+  // 2) 用户明确确认 allowWeakEvidence: true 后放行，并持久标记 groundedness = weak
+  f.replies = [JSON.stringify({ ...draft(), usedSourceIds: ['src-ui'] })];
+  const output = await generateAiDraft(f.ai, f.state, f.item, { allowWeakEvidence: true });
+  assert.equal(f.chats.length, 1);
+  const sent = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(sent.evidenceGrade, 'weak');
+  assert.equal(sent.allowWeakEvidence, true);
+  assert.equal(sent.retrievedChunks[0].evidenceId, 'E1');
+  assert.equal(output.ai.groundedness, 'weak');
+  assert.equal(output.ai.evidence.grade, 'weak');
+  assert.ok(output.ai.cautions.some(c => c.includes('弱依据')));
+});
+
+test('generateAiPlan 方向词弱依据关卡：默认零费用拦停，确认 allowWeakEvidence 后返回带 evidenceGrade 的候选', async t => {
+  const f = await fixture(t);
+  f.state.sources = [
+    {
+      id: 'src-ui',
+      kind: 'user',
+      title: '声译通桌面端界面布局笔记',
+      content: '声译通主界面采用深灰配色，左侧显示文件夹树，右侧显示音频波形图。',
+    },
+  ];
+  const focus = '声译通 Pro 2026 版免费额度、月费价格与粤语方言识别准确率实测';
+
+  await assert.rejects(
+    generateAiPlan(f.ai, f.state, { count: 2, focus }),
+    err => {
+      assert.equal(err.code, 'weak_evidence');
+      assert.equal(err.gap?.gapType, 'weak_evidence');
+      assert.equal(err.details?.canProceedWithWeakEvidence, true);
+      return true;
+    },
+  );
+  assert.equal(f.chats.length, 0, '选题弱依据拦停不应消耗模型调用');
+
+  f.replies = [JSON.stringify({
+    status: 'plan',
+    reason: '按弱依据确认规划方向',
+    candidates: [
+      { title: '声译通界面上手与音频波形整理思路', angle: '先讲清桌面端布局与波形操作', reason: '基于现有布局笔记切入', estimatedMinutes: 35, sourceIds: ['src-ui'] },
+    ],
+  })];
+  const res = await generateAiPlan(f.ai, f.state, { count: 1, focus, allowWeakEvidence: true });
+  assert.equal(f.chats.length, 1);
+  assert.equal(res.candidates.length, 1);
+  assert.ok(['strong', 'weak', 'none'].includes(res.candidates[0].evidenceGrade));
+  assert.equal(res.candidates[0].evidenceSummary.sourceType, 'knowledge');
+});
+
+test('diagnosePerformanceWithAi 来源隔离：仅有已发布数据时严禁把旧稿当新选题知识库事实依据', async t => {
+  const f = await fixture(t);
+  f.state.sources = [];
+  f.state.items = [
+    {
+      id: 'pub-only-1',
+      title: '熬夜后如何快速恢复专注力',
+      publishedTitle: '熬夜后如何快速恢复专注力',
+      angle: '讲清午睡时长与补水节奏',
+      status: 'published',
+      body: '熬夜之后不要猛喝高糖饮料，建议先补水并在午后短睡 20 分钟，下午用清单拆解最小行动，避免陷入刷手机恶性循环。',
+      sourceIds: [],
+      publishedAt: '2026-12-08T10:00:00.000Z',
+      metrics: { views: 1200, likes: 38, comments: 5, saves: 22, impressions: 6000, ctr: 20, shares: 3, follows: 6 },
+    },
+  ];
+  f.replies = [JSON.stringify({
+    status: 'diagnosed',
+    directAnswer: '你这篇互动不错，但目前知识库为空，只能基于已发表现给结构优化建议。',
+    coreConclusion: '首屏直击痛点让点击表现不错，建议延续短句节奏。',
+    comparisons: [{ label: '开头节奏', detail: '直接给动作让收藏高于点赞。' }],
+    concreteFixes: [{ area: '结尾互动', beforeOrIssue: '结尾没有留提问', suggestion: '结尾加一句轻提问引导评论。' }],
+    nextTopics: [
+      { title: '咖啡因半衰期与下午犯困调整', angle: '围绕代谢规律讲午后提神', reason: '延续作息话题但缺资料', estimatedMinutes: 35, sourceIds: ['pub-only-1'] },
+    ],
+    suggestedRules: [],
+    staleRuleHints: [],
+  })];
+
+  const diag = await diagnosePerformanceWithAi(f.ai, f.state, {});
+  const sent = JSON.parse(f.chats[0].messages[1].content);
+  assert.equal(sent.timelineNotes[0].sourceType, 'published');
+  assert.equal(sent.topNotes[0].sourceType, 'published');
+  assert.equal(diag.sourceIsolation.performanceSourceType, 'published');
+  assert.equal(diag.sourceIsolation.knowledgeSourceType, 'knowledge');
+  assert.equal(diag.sourceIsolation.knowledgeCount, 0);
+  // 模型试图把 published 条目 id 填进 sourceIds，程序必须剔除并标 needsMaterials + evidenceGrade = none
+  assert.deepEqual(diag.nextTopics[0].sourceIds, []);
+  assert.equal(diag.nextTopics[0].needsMaterials, true);
+  assert.equal(diag.nextTopics[0].evidenceGrade, 'none');
+  assert.equal(diag.nextTopics[0].evidenceSourceType, 'knowledge');
+});
+
+test('generateAiPlan unusedOnly：仅用未写过资料开关严格过滤已用资料，全部用完时零费用停机', async t => {
+  const f = await fixture(t);
+  f.state.sources = [
+    { id: 'src-old', kind: 'user', title: '定积分第01题：分部积分', content: '分部积分计算 ∫ x e^x dx = (x-1)e^x + C。' },
+    { id: 'src-new', kind: 'user', title: '定积分第02题：区间再现', content: '区间再现把分子前乘积因子 x 消去，再凑微分。' },
+  ];
+  f.state.items = [
+    { id: 'item-done', title: '分部积分第01题', angle: '讲分部', status: 'published', body: '已发布正文', sourceIds: ['src-old'] },
+  ];
+
+  // 1) 开启 unusedOnly：仅把未用资料 src-new 送给模型，绝不送入 src-old
+  f.replies = [JSON.stringify({
+    status: 'plan',
+    reason: '仅从未用资料出题',
+    candidates: [{ title: '区间再现秒杀第02题', angle: '消去因子 x', reason: '未写过的新题', estimatedMinutes: 35, sourceIds: ['src-new'] }],
+  })];
+  const res = await generateAiPlan(f.ai, f.state, { count: 1, unusedOnly: true });
+  assert.equal(f.chats.length, 1);
+  const sent = JSON.parse(f.chats[0].messages[1].content);
+  assert.deepEqual(sent.availableMaterials.map(m => m.id), ['src-new']);
+  assert.deepEqual(res.candidates[0].sourceIds, ['src-new']);
+
+  // 2) 当所有资料都用过且开启 unusedOnly：零费用拦截返回 all_sources_used
+  f.state.items.push({ id: 'item-done-2', title: '区间再现第02题', angle: '讲区间再现', status: 'draft', body: '草稿', sourceIds: ['src-new'] });
+  await assert.rejects(
+    generateAiPlan(f.ai, f.state, { count: 1, unusedOnly: true }),
+    err => {
+      assert.equal(err.code, 'needs_materials');
+      assert.equal(err.gap?.gapType, 'all_sources_used');
+      return true;
+    },
+  );
+  assert.equal(f.chats.length, 1, '全部资料已用完时必须零费用拦截，不增加模型调用');
 });

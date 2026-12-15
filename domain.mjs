@@ -126,6 +126,9 @@ function buildDiagnosisRecord(body, sourcesSet) {
         status: typeof s.status === 'string' ? s.status.slice(0, 20) : 'published',
         similarity: Number.isFinite(Number(s.similarity)) ? Math.max(0, Math.min(100, Math.round(Number(s.similarity)))) : 0,
       }));
+    const evidenceGrade = ['strong', 'weak', 'none'].includes(topic.evidenceGrade)
+      ? topic.evidenceGrade
+      : (sourceIds.length > 0 ? 'strong' : 'none');
     return {
       title: text(topic.title, `第 ${idx + 1} 个选题标题`, 120),
       angle: text(topic.angle, `第 ${idx + 1} 个选题角度`, 320),
@@ -133,6 +136,9 @@ function buildDiagnosisRecord(body, sourcesSet) {
       estimatedMinutes: integer(topic.estimatedMinutes ?? 35, `第 ${idx + 1} 个选题用时`, 20, 180),
       sourceIds,
       needsMaterials: sourceIds.length === 0,
+      evidenceGrade,
+      evidenceSourceType: 'knowledge',
+      evidenceReason: typeof topic.evidenceReason === 'string' ? topic.evidenceReason.trim().slice(0, 260) : '',
       duplicateRisk: Boolean(topic.duplicateRisk),
       similarItems,
       autoMatchedSources: Boolean(topic.autoMatchedSources),
@@ -275,6 +281,9 @@ function review(state, item, maxEvents = 300) {
   if (!item.sourceIds.length) checks.push({ level: 'warning', message: '没有关联参考资料，请自行核实事实依据。' });
   const builtin = item.sourceIds.some(sourceId => state.sources.find(source => source.id === sourceId)?.kind === 'builtin');
   if (builtin) checks.push({ level: 'warning', message: '引用了内置演示资料，不是外部权威证据；正式发布前请替换或自行验证。' });
+  if (item.ai?.groundedness === 'weak' || item.ai?.groundedness === 'ungrounded' || item.ai?.evidence?.grade === 'weak') {
+    checks.push({ level: 'warning', message: '本稿是在「资料依据偏弱」情况下经确认生成的弱依据草稿，存在较多通用表述或未充分佐证的内容，发布前请务必逐条人工核实事实与数据。' });
+  }
   if (!checks.some(check => check.level === 'blocker')) checks.push({ level: 'pass', message: '基础完整性检查通过；不代表事实、版权或平台审核通过。' });
   const normalizeText = value => String(value || '').replace(/\s+/g, '');
   const citations = Array.isArray(item.ai?.citations) ? item.ai.citations : [];
@@ -553,7 +562,7 @@ export function mutate(original, method, path, body = {}, options = {}) {
     const sourceMatch = path.match(/^\/api\/sources\/([^/]+)$/);
     const playbookMatch = path.match(/^\/api\/playbook\/([^/]+)$/);
     const diagnosisMatch = path.match(/^\/api\/report\/diagnoses\/([^/]+)$/);
-    const itemMatch = path.match(/^\/api\/items\/([^/]+)(?:\/(review|approve|publish|published-title|metrics|archive|unarchive|restore-version))?$/);
+    const itemMatch = path.match(/^\/api\/items\/([^/]+)(?:\/(review|approve|publish|published-title|sources|metrics|archive|unarchive|restore-version))?$/);
     if (method === 'DELETE' && sourceMatch) {
       const source = state.sources.find(entry => entry.id === sourceMatch[1]);
       if (!source) fail('资料不存在。', 404);
@@ -661,6 +670,26 @@ export function mutate(original, method, path, body = {}, options = {}) {
         item.review = null;
         item.status = 'draft';
         event(state, 'edit', `「${item.title}」保存为第 ${item.revision} 版，需重新检查与确认。`, maxEvents);
+      } else if (method === 'PATCH' && action === 'sources') {
+        if (item.status === 'published') fail('已发布内容不能更改绑定资料，请保留发布时记录。');
+        if (own(body, 'expectedRevision')) {
+          if (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0) fail('版本号无效。');
+          if (body.expectedRevision !== item.revision) {
+            fail(`这条内容已在其他页面被修改（服务器当前为第 ${item.revision} 版），请刷新后再更换参考资料。`, 409);
+          }
+        }
+        if (!Array.isArray(body.sourceIds) || body.sourceIds.length > 10) fail('绑定资料列表无效（最多关联 10 份）。');
+        const sourcesSet = new Set(state.sources.map(s => s.id));
+        if (!body.sourceIds.every(sid => typeof sid === 'string' && sourcesSet.has(sid))) {
+          fail('绑定的参考资料不存在。');
+        }
+        item.sourceIds = [...new Set(body.sourceIds)];
+        item.revision += 1;
+        if (item.status === 'reviewed' || item.status === 'approved') {
+          item.review = null;
+          item.status = item.body.trim() ? 'draft' : 'idea';
+        }
+        event(state, 'edit', `「${item.title}」已更新绑定的参考资料（共 ${item.sourceIds.length} 份）。`, maxEvents);
       } else if (method === 'POST' && action === 'restore-version') {
         if (item.status === 'published') fail('已发布内容不能恢复历史版本，请保留发布时版本。');
         if (own(body, 'expectedRevision')) {

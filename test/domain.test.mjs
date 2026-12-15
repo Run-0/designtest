@@ -1075,3 +1075,40 @@ test('草稿历史版本：自动保留最近 10 版快照、支持恢复并清�
   state = mutate(state, 'POST', itemPath(id, 'publish'), {});
   rejects(state, 'POST', itemPath(id, 'restore-version'), { versionId: targetVer.id }, 400);
 });
+
+test('弱依据发布核实提醒与 PATCH /api/items/:id/sources 绑定资料更新', () => {
+  let state = planned();
+  const s1 = state.sources[0].id;
+  const itemId = state.items[0].id;
+
+  // 1) 专用接口支持更新绑定资料，校验非法 ID 与乐观并发，更新后若已审核则清空审核
+  rejects(state, 'PATCH', itemPath(itemId, 'sources'), { sourceIds: ['not-exists'] });
+  state = mutate(state, 'PATCH', itemPath(itemId, 'sources'), { sourceIds: [s1, s1] });
+  assert.deepEqual(state.items[0].sourceIds, [s1]);
+  assert.equal(state.items[0].status, 'idea', '仅改绑定资料时草稿前条目仍保持 idea');
+
+  // 2) 写入正文与弱依据 ai 标记后，review 必须强制给出弱依据人工核实提醒
+  state = mutate(state, 'PATCH', itemPath(itemId), {
+    title: '弱依据验证测试标题',
+    body: '这是一段用于测试弱依据发布检查提醒的正文内容，长度超过八十个字符以确保触发完整规则检查并检查弱依据告警是否正确输出到检查清单里。'.repeat(2),
+  });
+  state.items[0].ai = { groundedness: 'weak', evidence: { grade: 'weak' } };
+  state = mutate(state, 'POST', itemPath(itemId, 'review'), {});
+  assert.ok(
+    state.items[0].review.checks.some(c => c.level === 'warning' && c.message.includes('弱依据')),
+    '弱依据草稿在发布检查中必须包含强制人工核实提醒',
+  );
+
+  // 3) 审核后更换绑定资料必须使旧审核失效，且过期版本返回 409
+  const curRev = state.items[0].revision;
+  rejects(state, 'PATCH', itemPath(itemId, 'sources'), { sourceIds: [], expectedRevision: curRev - 1 }, 409);
+  state = mutate(state, 'PATCH', itemPath(itemId, 'sources'), { sourceIds: [], expectedRevision: curRev });
+  assert.equal(state.items[0].review, null);
+  assert.equal(state.items[0].status, 'draft');
+
+  // 4) 已发布内容不可修改绑定资料
+  state = mutate(state, 'POST', itemPath(itemId, 'review'), {});
+  state = mutate(state, 'POST', itemPath(itemId, 'approve'), {});
+  state = mutate(state, 'POST', itemPath(itemId, 'publish'), {});
+  rejects(state, 'PATCH', itemPath(itemId, 'sources'), { sourceIds: [s1] }, 400);
+});

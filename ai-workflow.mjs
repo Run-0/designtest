@@ -6,6 +6,12 @@ import {
   queryFromModel, controlledStop, packDraftContext, assertAiReady,
 } from './workflow-rag.mjs';
 import {
+  EVIDENCE_THRESHOLDS,
+  EVIDENCE_SOURCE_TYPES,
+  buildEvidencePack,
+  summarizeEvidenceForPersistence,
+} from './evidence-pack.mjs';
+import {
   extractPartialJsonStringFields, verifyDraftAgainstSources, diagnosePerformanceWithAi,
   refineAiDraft, generateVideoStoryboard,
 } from './workflow-analysis.mjs';
@@ -14,6 +20,7 @@ export {
   analyzePlanningContext, reciprocalRankFusion, selectMaterials, chunkSource, retrieveChunks,
   extractPartialJsonStringFields, verifyDraftAgainstSources, diagnosePerformanceWithAi,
   refineAiDraft, generateVideoStoryboard,
+  EVIDENCE_THRESHOLDS, EVIDENCE_SOURCE_TYPES, buildEvidencePack, summarizeEvidenceForPersistence,
 };
 
 // 两步协议（都使用结构化 JSON，而不是原生函数调用）：
@@ -31,7 +38,7 @@ const DRAFT_RULE = [
   '引用溯源：在 citations 数组中列出正文实际引用的资料原句；若未具体引用，citations 返回空数组 []。',
 ].join('');
 
-export async function generateAiDraft(ai, state, item, { onStream = null, onStatus = null } = {}) {
+export async function generateAiDraft(ai, state, item, { onStream = null, onStatus = null, allowWeakEvidence = false } = {}) {
   if (item.status === 'published') throw new InputError('已发布内容不能由 AI 覆盖。');
   if (!state.sources.length) {
     throw controlledStop(
@@ -66,7 +73,7 @@ export async function generateAiDraft(ai, state, item, { onStream = null, onStat
     query = `${item.title} ${item.angle}`.trim().slice(0, 40);
     queries = [item.title, item.angle].map(s => String(s || '').trim()).filter(Boolean);
     querySource = 'bound:direct';
-    onStatus?.('正在读取已绑定资料并生成草稿…');
+    onStatus?.('正在读取已绑定资料并评估依据充分度…');
   } else {
     onStatus?.('正在分析选题并检索匹配资料…');
     first = await ai.chat([
@@ -78,24 +85,75 @@ export async function generateAiDraft(ai, state, item, { onStream = null, onStat
     query = modelParsed ? modelParsed.query : `${item.title} ${item.angle}`.trim().slice(0, 40);
     queries = modelParsed ? modelParsed.queries : [query];
     querySource = modelParsed ? 'model' : 'fallback:title';
-    onStatus?.('已定位参考资料，正在起草正文…');
+    onStatus?.('已定位参考资料，正在核验依据充分度…');
   }
 
-  const { selected, selectedChunks } = packDraftContext(state.sources, boundSources, queries);
+  const evidencePack = buildEvidencePack(state.sources, queries, {
+    purpose: 'draft',
+    boundSources,
+    subjectText: item.title,
+    sourceType: EVIDENCE_SOURCE_TYPES.KNOWLEDGE,
+  });
+  const { selected, selectedChunks } = evidencePack;
+  const firstUsage = first
+    ? [{ promptTokens: first.usage.promptTokens, completionTokens: first.usage.completionTokens, totalTokens: first.usage.totalTokens }]
+    : [];
+  const firstRequestIds = first ? [first.requestId] : [];
 
-  if (!selected.length) {
+  if (!selected.length || evidencePack.grade === 'none') {
+    const missingHint = evidencePack.missingTerms.length
+      ? `建议补充包含「${evidencePack.missingTerms.slice(0, 4).join('、')}」的资料后再试。`
+      : '请先在「知识库」补充资料或在创作空间更换绑定资料后再试。';
     throw controlledStop(
-      `现有资料中没有与本选题「${item.title}」相关的片段，已停止起草，没有生成通用内容。请补充资料后再试。`,
-      { trace: { query, queries, querySource, materials: [] } },
+      `现有资料中没有与本选题「${item.title}」相关的片段，已停止起草，没有生成通用内容。${missingHint}`,
+      {
+        trace: { query, queries, querySource, materials: [] },
+        usage: firstUsage,
+        requestIds: firstRequestIds,
+        details: {
+          grade: 'none',
+          missingTerms: evidencePack.missingTerms,
+          evidence: summarizeEvidenceForPersistence(evidencePack, { groundedness: 'ungrounded' }),
+          canProceedWithWeakEvidence: false,
+        },
+      },
     );
   }
 
+  if (evidencePack.grade === 'weak' && !allowWeakEvidence) {
+    const err = controlledStop(
+      `${evidencePack.reason} 为避免脱离事实硬编，已暂停起草；你可以补充或更换绑定资料，或确认「仍然生成（标弱依据）」。`,
+      {
+        trace: { query, queries, querySource, materials: selected.map(s => s.id) },
+        usage: firstUsage,
+        requestIds: firstRequestIds,
+        details: {
+          grade: 'weak',
+          missingTerms: evidencePack.missingTerms,
+          evidence: summarizeEvidenceForPersistence(evidencePack, { groundedness: 'weak' }),
+          canProceedWithWeakEvidence: true,
+        },
+      },
+    );
+    err.code = 'weak_evidence';
+    throw err;
+  }
+
+  const isWeakConfirmed = evidencePack.grade === 'weak' && allowWeakEvidence;
+  onStatus?.(isWeakConfirmed ? '正在按「弱依据确认模式」起草正文…' : '已确认资料依据充分，正在起草正文…');
+
+  const numberedChunks = selectedChunks.map((c, idx) => ({
+    evidenceId: evidencePack.items[idx]?.id || `E${idx + 1}`,
+    ...c,
+  }));
   const draftPlaybook = packActivePlaybook(state, 'draft', 850);
   const buildSecondUserPayload = (withPlaybook, rulesLimit = 600) => JSON.stringify({
     ...base,
     ...(rulesLimit > 0 && writingRules ? { writingRules: writingRules.slice(0, rulesLimit) } : {}),
+    evidenceGrade: evidencePack.grade,
+    ...(isWeakConfirmed ? { allowWeakEvidence: true, weakEvidenceRule: '当前资料相关性偏弱，用户已确认继续起草（标弱依据）。优先使用已提供的依据片段，绝不编造未出现的参数、原题答案、统计数字或个人经历；缺依据处仅作克制的通用思路表述，并在 cautions 中明确列出待人工核实项。' } : {}),
     retrieved: selected,
-    retrievedChunks: selectedChunks,
+    retrievedChunks: numberedChunks,
     ...(withPlaybook && draftPlaybook.length ? { accountPlaybook: draftPlaybook } : {}),
     retrieval: hasBoundSources
       ? '本机已绑定参考资料直读 + 结构父子块 BM25 补充检索，未联网；片段不代表已经核实。'
@@ -169,10 +227,13 @@ export async function generateAiDraft(ai, state, item, { onStream = null, onStat
   const available = new Set(selected.map(source => source.id));
   const cleanBody = typeof result.body === 'string' ? result.body.replace(/\[\d+\]/g, '').trim() : '';
   const bodyPoints = Array.from(cleanBody).length;
+  const hasValidUsedSources = Array.isArray(result.usedSourceIds)
+    && (isWeakConfirmed || result.usedSourceIds.length > 0)
+    && result.usedSourceIds.every(sourceId => available.has(sourceId));
   if (result.status !== 'draft' ||
       typeof result.title !== 'string' || !result.title.trim() || result.title.length > 200 ||
       typeof result.body !== 'string' || bodyPoints < 80 || bodyPoints > 6000 ||
-      !Array.isArray(result.usedSourceIds) || !result.usedSourceIds.length || !result.usedSourceIds.every(sourceId => available.has(sourceId)) ||
+      !hasValidUsedSources ||
       !Array.isArray(result.cautions) || result.cautions.length > 10 || !result.cautions.every(value => typeof value === 'string' && value.length <= 500)) {
     throw new InputError('模型输出未通过正文与引用校验，没有覆盖现有内容。');
   }
@@ -197,25 +258,38 @@ export async function generateAiDraft(ai, state, item, { onStream = null, onStat
     }
   }
 
+  const groundedness = isWeakConfirmed ? 'weak' : 'grounded';
+  const evidenceSummary = summarizeEvidenceForPersistence(evidencePack, { groundedness });
+  const resolvedSourceIds = [...new Set(result.usedSourceIds.length ? result.usedSourceIds : boundSources.map(s => s.id))];
+
   return {
-    title: result.title.trim(), body: cleanBody, sourceIds: [...new Set(result.usedSourceIds)],
+    title: result.title.trim(), body: cleanBody, sourceIds: resolvedSourceIds,
     ai: {
       provider: 'DeepSeek', model: second.model, createdAt: new Date().toISOString(),
+      groundedness,
+      evidence: evidenceSummary,
       cautions: [
         ...result.cautions,
+        ...(isWeakConfirmed ? ['本草稿是在「资料依据偏弱」情况下经确认生成的弱依据草稿，发布前请务必逐条人工核实事实与数据。'] : []),
         ...(querySource === 'fallback:title' ? ['本轮模型未按格式给出检索词，使用了选题标题回退检索，资料覆盖可能不完整。'] : []),
         'AI 草稿尚未经过事实核查；请自行核实、修改，再进行人工确认。',
       ],
       query, querySource,
       citations: validatedCitations,
-      retrievedChunks: selectedChunks.map(c => ({ chunkId: c.chunkId, sourceId: c.sourceId, sourceTitle: c.sourceTitle, text: c.text })),
-      toolTrace: trace,
+      retrievedChunks: numberedChunks.map(c => ({ evidenceId: c.evidenceId, chunkId: c.chunkId, sourceId: c.sourceId, sourceTitle: c.sourceTitle, text: c.text })),
+      toolTrace: [
+        ...trace,
+        {
+          tool: 'evidence_pack_gate',
+          summary: `依据包分级：${evidencePack.grade}（最高相关度 ${evidencePack.topScore}，词覆盖率 ${Math.round(evidencePack.termCoverage * 100)}%${isWeakConfirmed ? '，用户已确认弱依据生成' : ''}）。`,
+        },
+      ],
       usage, requestIds,
     },
   };
 }
 
-export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, focus = '' } = {}) {
+export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, focus = '', allowWeakEvidence = false, unusedOnly = false } = {}) {
   const targetCount = count ?? 3;
   if (!Number.isSafeInteger(targetCount) || targetCount < 1 || targetCount > 5) {
     throw new InputError('一次只能生成 1 到 5 条选题建议。');
@@ -230,8 +304,8 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
 
   const budget = remainingMinutes ?? calculateTimeBudget(state).remainingMinutes;
   const userSources = state.sources.filter(s => s.kind === 'user');
-  const pool = userSources.length ? userSources : state.sources;
-  if (!pool.length) {
+  const rawPool = userSources.length ? userSources : state.sources;
+  if (!rawPool.length) {
     throw controlledStop('本地没有可用参考资料，已停止选题规划，避免脱离证据凭空选题。请先在「知识库」添加资料。', {
       gap: {
         gapType: 'empty_library',
@@ -245,7 +319,6 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
       },
     });
   }
-  assertAiReady(ai);
 
   const usedCounts = new Map();
   for (const item of state.items) {
@@ -253,6 +326,25 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
       usedCounts.set(sid, (usedCounts.get(sid) || 0) + 1);
     }
   }
+  const pool = unusedOnly ? rawPool.filter(s => (usedCounts.get(s.id) || 0) === 0) : rawPool;
+  if (unusedOnly && !pool.length) {
+    throw controlledStop(
+      '当前知识库中的资料均已使用过，已停止出题（未消耗模型额度）。请补充新资料，或关闭「仅用未写过资料」复用旧资料。',
+      {
+        gap: {
+          gapType: 'all_sources_used',
+          focus: cleanFocus,
+          searchedCount: rawPool.length,
+          matchedCount: 0,
+          reason: '已开启「仅用未写过资料」，当前库存里的资料均已关联过历史内容。',
+          missing: ['补充新的知识库资料'],
+          closestSources: [],
+          existingThemes: rawPool.slice(0, 6).map(s => s.title),
+        },
+      },
+    );
+  }
+  assertAiReady(ai);
   const existingThemes = [...pool]
     .sort((a, b) => (usedCounts.get(a.id) || 0) - (usedCounts.get(b.id) || 0))
     .slice(0, 6)
@@ -265,23 +357,67 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
       .sort((a, b) => b.score - a.score || (usedCounts.get(a.id) || 0) - (usedCounts.get(b.id) || 0))
     : [];
 
-  // 第一层防线（零费用缺口分流）：填了明确方向且全库 0 命中时，不调付费模型直接引导补料
-  if (hasFocus && focusSignals.length && scoredByFocus.length === 0) {
-    throw controlledStop(
-      `已在知识库检索全部 ${pool.length} 份资料，未找到与「${cleanFocus}」直接匹配的依据，已提前停止（未消耗模型额度）。`,
-      {
-        gap: {
-          gapType: 'no_local_match',
-          focus: cleanFocus,
-          searchedCount: pool.length,
-          matchedCount: 0,
-          reason: `知识库中暂未收录与「${cleanFocus}」直接相关的内容。请先去知识库补充对应资料，或清空方向后按现有库存选题。`,
-          missing: [`与「${cleanFocus}」相关的核心资料或素材`],
-          closestSources: [],
-          existingThemes,
+  // 第一层防线（零费用缺口分流与强弱分级关卡）：填了明确方向时，先由本地依据包判定 none / weak / strong
+  let focusEvidencePack = null;
+  if (hasFocus && focusSignals.length) {
+    focusEvidencePack = buildEvidencePack(pool, [cleanFocus], {
+      purpose: 'plan',
+      sourceType: EVIDENCE_SOURCE_TYPES.KNOWLEDGE,
+    });
+    if (scoredByFocus.length === 0 || focusEvidencePack.grade === 'none') {
+      throw controlledStop(
+        `已在知识库检索全部 ${pool.length} 份资料，未找到与「${cleanFocus}」直接匹配的依据，已提前停止（未消耗模型额度）。`,
+        {
+          gap: {
+            gapType: 'no_local_match',
+            focus: cleanFocus,
+            searchedCount: pool.length,
+            matchedCount: 0,
+            reason: `知识库中暂未收录与「${cleanFocus}」直接相关的内容。请先去知识库补充对应资料，或清空方向后按现有库存选题。`,
+            missing: focusEvidencePack.missingTerms.length
+              ? focusEvidencePack.missingTerms.slice(0, 4).map(term => `与「${term}」相关的资料`)
+              : [`与「${cleanFocus}」相关的核心资料或素材`],
+            closestSources: [],
+            existingThemes,
+          },
+          details: {
+            grade: 'none',
+            focus: cleanFocus,
+            missingTerms: focusEvidencePack.missingTerms,
+            evidence: summarizeEvidenceForPersistence(focusEvidencePack, { groundedness: 'ungrounded' }),
+            canProceedWithWeakEvidence: false,
+          },
         },
-      },
-    );
+      );
+    }
+    if (focusEvidencePack.grade === 'weak' && !allowWeakEvidence) {
+      const err = controlledStop(
+        `${focusEvidencePack.reason} 已暂停出题（未消耗模型额度）；建议先补充资料，或确认「按弱依据继续规划」。`,
+        {
+          gap: {
+            gapType: 'weak_evidence',
+            focus: cleanFocus,
+            searchedCount: pool.length,
+            matchedCount: scoredByFocus.length,
+            reason: focusEvidencePack.reason,
+            missing: focusEvidencePack.missingTerms.length
+              ? focusEvidencePack.missingTerms.slice(0, 4).map(term => `补充「${term}」相关事实或细节`)
+              : [`补充与「${cleanFocus}」直接相关的资料`],
+            closestSources: scoredByFocus.slice(0, 3).map(s => ({ id: s.id, title: s.title })),
+            existingThemes,
+          },
+          details: {
+            grade: 'weak',
+            focus: cleanFocus,
+            missingTerms: focusEvidencePack.missingTerms,
+            evidence: summarizeEvidenceForPersistence(focusEvidencePack, { groundedness: 'weak' }),
+            canProceedWithWeakEvidence: true,
+          },
+        },
+      );
+      err.code = 'weak_evidence';
+      throw err;
+    }
   }
 
   // 有方向时聚焦在匹配资料上以便送入完整正文；无方向时按最少使用次数优先盘点全库
@@ -498,6 +634,12 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
     const overlappingSources = sourceOverlaps
       .filter(ov => candSourceSet.has(ov.sourceAId) || candSourceSet.has(ov.sourceBId))
       .slice(0, 3);
+    const candBoundSources = sourceIds.map(sid => pool.find(s => s.id === sid)).filter(Boolean);
+    const candEvidencePack = buildEvidencePack(pool, [title, angle], {
+      purpose: 'plan',
+      boundSources: candBoundSources,
+      sourceType: EVIDENCE_SOURCE_TYPES.KNOWLEDGE,
+    });
 
     validatedCandidates.push({
       title,
@@ -505,6 +647,8 @@ export async function generateAiPlan(ai, state, { remainingMinutes, count = 3, f
       reason,
       estimatedMinutes,
       sourceIds,
+      evidenceGrade: candEvidencePack.grade,
+      evidenceSummary: summarizeEvidenceForPersistence(candEvidencePack),
       overlapInfo: {
         duplicateRisk: similarItems.length > 0,
         similarItems: similarItems.slice(0, 2),

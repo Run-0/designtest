@@ -682,7 +682,7 @@ export function createApp({
         }
         if (req.method === 'POST' && url.pathname === '/api/plan/ai-suggest') {
           const input = await bodyOf(req);
-          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'count' && k !== 'focus')) {
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !['count', 'focus', 'allowWeakEvidence', 'unusedOnly'].includes(k))) {
             throw new InputError('选题规划请求参数无效。');
           }
           const count = input.count === undefined ? 3 : input.count;
@@ -693,13 +693,21 @@ export function createApp({
           if (typeof focus !== 'string' || focus.trim().length > 200 || focus.includes('\0')) {
             throw new InputError('选题范围陈述须为不超过 200 字的有效文本。');
           }
+          if (input.allowWeakEvidence !== undefined && typeof input.allowWeakEvidence !== 'boolean') {
+            throw new InputError('allowWeakEvidence 必须是布尔值。');
+          }
+          if (input.unusedOnly !== undefined && typeof input.unusedOnly !== 'boolean') {
+            throw new InputError('unusedOnly 必须是布尔值。');
+          }
+          const allowWeakEvidence = Boolean(input.allowWeakEvidence);
+          const unusedOnly = Boolean(input.unusedOnly);
           if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
           const availability = connectionStatus(userId).availability;
           if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
           const stateSnapshot = activeStore.load(userId);
           const budget = calculateTimeBudget(stateSnapshot);
           return await runTrackedAiTask(userId, { task: 'plan', page: 'planning', taskLabel: '生成选题建议' }, async () => {
-            const result = await generateAiPlan(scopedAi, stateSnapshot, { remainingMinutes: budget.remainingMinutes, count, focus });
+            const result = await generateAiPlan(scopedAi, stateSnapshot, { remainingMinutes: budget.remainingMinutes, count, focus, allowWeakEvidence, unusedOnly });
             return json(res, 200, {
               candidates: result.candidates,
               totalMinutes: result.totalMinutes,
@@ -712,7 +720,14 @@ export function createApp({
         }
         const aiMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/ai-draft$/);
         if (req.method === 'POST' && aiMatch) {
-          await bodyOf(req);
+          const input = await bodyOf(req);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'allowWeakEvidence')) {
+            throw new InputError('AI 起草请求参数无效。');
+          }
+          if (input.allowWeakEvidence !== undefined && typeof input.allowWeakEvidence !== 'boolean') {
+            throw new InputError('allowWeakEvidence 必须是布尔值。');
+          }
+          const allowWeakEvidence = Boolean(input.allowWeakEvidence);
           if (!scopedAi) throw new InputError('隔离测试服务未配置模型客户端。');
           const availability = connectionStatus(userId).availability;
           if (!availability.canGenerateDraft) throw new InputError(availability.message, availability.code === 'request_locked' ? 409 : 400);
@@ -729,6 +744,7 @@ export function createApp({
             let lastBody = '';
             try {
               const result = await generateAiDraft(scopedAi, structuredClone(beforeState), structuredClone(item), sse ? {
+                allowWeakEvidence,
                 onStatus: message => sse.send('status', { message }),
                 onStream: partial => {
                   const nextTitle = typeof partial.title === 'string' ? partial.title : lastTitle;
@@ -739,7 +755,7 @@ export function createApp({
                     sse.send('delta', { title: nextTitle, body: nextBody });
                   }
                 },
-              } : {});
+              } : { allowWeakEvidence });
               const latestState = activeStore.load(userId);
               const current = latestState.items.find(entry => entry.id === item.id);
               if (!current || current.revision !== originalRevision || current.status === 'published' || JSON.stringify(latestState.sources) !== originalSources || JSON.stringify(latestState.profile) !== originalProfile) {
@@ -1049,6 +1065,7 @@ export function createApp({
           error: error.message,
           ...(typeof error.code === 'string' ? { code: error.code } : {}),
           ...(error.gap && typeof error.gap === 'object' ? { gap: error.gap } : {}),
+          ...(error.details && typeof error.details === 'object' ? { details: error.details } : {}),
         }, extraHeaders);
       }
       console.error('本地服务错误：', error.message);

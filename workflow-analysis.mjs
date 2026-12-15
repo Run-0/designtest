@@ -8,6 +8,11 @@ import {
   computeProfileSimilarity,
   packDraftContext,
 } from './workflow-rag.mjs';
+import {
+  EVIDENCE_SOURCE_TYPES,
+  buildEvidencePack,
+  summarizeEvidenceForPersistence,
+} from './evidence-pack.mjs';
 import { normalizeMotion, inferMotionForScene } from './video-tts.mjs';
 
 // 从流式输出的未闭合 JSON 文本中实时提取顶层字符串字段（如 title / body），供前端打字机展示。
@@ -318,7 +323,7 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
     '"suggestedRules":[{"rule":"60字内：1条后续写稿可直接复用的短纪律","evidence":"50字内：数据依据","reason":"50字内：作用"}],',
     '"staleRuleHints":[{"ruleId":"如有过时的 activePlaybook 条目填 id，无则 []","ruleText":"原规则","advice":"70字内：调整建议"}]',
     '}。',
-    'comparisons 输出 2 条；concreteFixes 输出 2 到 3 条；nextTopics 输出 2 条（严禁推荐 coveredTitles 中已写/已发过的原题，必须优先基于 sourcesSummary 中 used=false 的新鲜资料出题并绑定对应 sourceIds）；suggestedRules 输出 1 到 2 条；staleRuleHints 为 0 到 2 条；绝不编造未提供的数据、正文或 sourceIds。',
+    'comparisons 输出 2 条；concreteFixes 输出 2 到 3 条；nextTopics 输出 2 条（严禁推荐 coveredTitles 中已写/已发过的原题，必须优先基于 sourcesSummary 中 sourceType="knowledge" 且 used=false 的新鲜知识库资料出题并绑定对应 sourceIds；严禁把 publishedPerformance 里的已发布旧文当成新选题的事实依据）；suggestedRules 输出 1 到 2 条；staleRuleHints 为 0 到 2 条；绝不编造未提供的数据、正文或 sourceIds。',
   ].join('');
 
   const diagWritingRules = String(state.profile?.writingRules || '').trim().slice(0, 240);
@@ -330,14 +335,19 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
       tone: String(state.profile?.tone || '').slice(0, 120),
       ...(diagWritingRules ? { writingRules: diagWritingRules } : {}),
     },
+    sourceIsolationPolicy: {
+      published: 'timelineNotes / topNotes / weakNotes（sourceType="published"）只代表历史已发布内容与数据表现，仅用于分析风格、结构和效果归因，不得作为新选题的客观事实来源。',
+      knowledge: 'sourcesSummary（sourceType="knowledge"）为知识库参考资料，nextTopics 的事实依据与 sourceIds 必须只从这里选取。',
+    },
     measuredCount: reportSummary.measuredCount,
-    timelineNotes: timelineNotes.slice(-maxTimeline),
-    topNotes: topPairs.map(p => formatCompareItem(p, openingLen)),
-    weakNotes: weakPairs.map(p => formatCompareItem(p, openingLen)),
+    timelineNotes: timelineNotes.slice(-maxTimeline).map(n => ({ sourceType: EVIDENCE_SOURCE_TYPES.PUBLISHED, ...n })),
+    topNotes: topPairs.map(p => ({ sourceType: EVIDENCE_SOURCE_TYPES.PUBLISHED, ...formatCompareItem(p, openingLen) })),
+    weakNotes: weakPairs.map(p => ({ sourceType: EVIDENCE_SOURCE_TYPES.PUBLISHED, ...formatCompareItem(p, openingLen) })),
     ...(activePlaybook.length ? { activePlaybook } : {}),
     unusedSourceCount,
     sourcesSummary: prioritizedPool.slice(0, 16).map(s => ({
       id: s.id,
+      sourceType: EVIDENCE_SOURCE_TYPES.KNOWLEDGE,
       title: String(s.title || '').slice(0, 60),
       used: (usedSourceCounts.get(s.id) || 0) > 0,
       ...(sourceSnippetLen > 0 ? { content: String(s.content || '').slice(0, sourceSnippetLen) } : {}),
@@ -432,7 +442,7 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
     let sourceIds = [...new Set(rawIds)];
     let autoMatchedSources = false;
 
-    // 若模型漏填 sourceIds，但知识库里确实有匹配片段，自动补绑（只要命中未用新资料就只绑新资料，不混入已写旧料）
+    // 仅在 knowledge 知识库池里检索并评级，严格禁止把 published 已发内容混作新选题事实依据
     if (sourceIds.length === 0 && pool.length > 0) {
       const { selected } = packDraftContext(pool, [], [title, angle]);
       if (selected.length > 0) {
@@ -442,6 +452,17 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
         autoMatchedSources = true;
       }
     }
+
+    const boundKnowledge = sourceIds.map(sid => pool.find(s => s.id === sid)).filter(Boolean);
+    const topicEvidencePack = buildEvidencePack(pool, [title, angle], {
+      purpose: 'diagnose',
+      boundSources: boundKnowledge,
+      sourceType: EVIDENCE_SOURCE_TYPES.KNOWLEDGE,
+    });
+    const evidenceGrade = sourceIds.length === 0 ? 'none' : topicEvidencePack.grade;
+    const evidenceSummary = summarizeEvidenceForPersistence(
+      sourceIds.length === 0 ? { ...topicEvidencePack, grade: 'none', items: [] } : topicEvidencePack,
+    );
 
     // 与全部活跃/已发布旧作做程序化撞车校验（同时核对草稿标题、发布标题、正文切片与公式）
     const candProfile = buildCompareProfile(`${title}\n${angle}`);
@@ -479,6 +500,10 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
       estimatedMinutes: mins,
       sourceIds,
       needsMaterials: sourceIds.length === 0,
+      evidenceGrade,
+      evidenceSourceType: EVIDENCE_SOURCE_TYPES.KNOWLEDGE,
+      evidenceReason: evidenceSummary?.reason || '',
+      evidenceItems: (evidenceSummary?.items || []).slice(0, 3),
       duplicateRisk,
       similarItems: similarItems.slice(0, 2),
       autoMatchedSources,
@@ -518,6 +543,13 @@ export async function diagnosePerformanceWithAi(ai, state, { question = '', tren
     nextTopics,
     suggestedRules,
     staleRuleHints,
+    sourceIsolation: {
+      performanceSourceType: EVIDENCE_SOURCE_TYPES.PUBLISHED,
+      performanceCount: reportSummary.measuredCount,
+      knowledgeSourceType: EVIDENCE_SOURCE_TYPES.KNOWLEDGE,
+      knowledgeCount: pool.length,
+      unusedKnowledgeCount: unusedSourceCount,
+    },
     usage: response.usage,
     requestId: response.requestId,
     model: response.model,

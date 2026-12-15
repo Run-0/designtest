@@ -78,7 +78,17 @@
                 </n-tag>
                 <strong class="ios-row-title">{{ source.title }}</strong>
               </div>
-              <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+              <div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+                <n-button
+                  size="tiny"
+                  secondary
+                  type="primary"
+                  :data-direct-draft-source="source.id"
+                  :disabled="wb.busy.value || wb.aiTask.active"
+                  @click="directDraftFromSource(source)"
+                >
+                  {{ wb.l('直接起草', 'Draft') }}
+                </n-button>
                 <button
                   v-if="source.kind !== 'builtin'"
                   type="button"
@@ -416,6 +426,49 @@
         </form>
       </div>
     </n-modal>
+
+    <n-modal
+      v-model:show="reuseModal.open"
+      :mask-closable="true"
+      :close-on-esc="true"
+      transform-origin="center"
+    >
+      <div id="reuse-source-modal" class="edit-source-card" style="width:min(460px, 92vw);" role="dialog" aria-modal="true" aria-labelledby="reuse-source-title">
+        <div class="ios-header-row">
+          <h2 id="reuse-source-title" style="font-size:16px;font-weight:650;margin:0;">
+            {{ wb.l('该资料已使用过', 'Source Already Used') }}
+          </h2>
+          <n-button quaternary size="small" @click="reuseModal.open = false">{{ wb.l('取消', 'Cancel') }}</n-button>
+        </div>
+        <p style="font-size:14px;line-height:1.65;margin:0;color:var(--text-primary);">
+          {{ reuseModal.draftItem
+            ? wb.l(`已有未发布草稿「${reuseModal.draftItem.title}」，可直接继续写，或基于该资料再起一篇新稿。`, `Unpublished draft "${reuseModal.draftItem.title}" already uses this source.`)
+            : wb.l(`该资料已关联 ${reuseModal.usedCount} 篇已发布或归档内容，确认基于它再起一篇新稿吗？`, `This source is linked to ${reuseModal.usedCount} published/archived item(s). Create a new draft?`) }}
+        </p>
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:4px;">
+          <n-button
+            v-if="reuseModal.draftItem"
+            id="reuse-open-existing-btn"
+            type="primary"
+            size="small"
+            :disabled="wb.busy.value"
+            @click="openExistingDraftFromReuse"
+          >
+            {{ wb.l('继续写旧草稿', 'Open Existing Draft') }}
+          </n-button>
+          <n-button
+            id="reuse-create-new-btn"
+            :type="reuseModal.draftItem ? 'default' : 'primary'"
+            :secondary="Boolean(reuseModal.draftItem)"
+            size="small"
+            :disabled="wb.busy.value"
+            @click="createNewDraftFromReuse"
+          >
+            {{ wb.l('新建一篇', 'Create New Draft') }}
+          </n-button>
+        </div>
+      </div>
+    </n-modal>
   </section>
 </template>
 
@@ -436,12 +489,14 @@ const props = defineProps({
 
 const sourceFilterDefs = computed(() => [
   { value: 'all', label: props.wb.l('全部', 'All') },
+  { value: 'unused', label: props.wb.l('未引用', 'Unused') },
   { value: 'text', label: props.wb.l('参考文本', 'Text Notes') },
   { value: 'video_transcript', label: props.wb.l('视频字幕', 'Transcripts') },
 ]);
 
 const sourceFilter = ref('all');
 const sourceListError = ref('');
+const reuseModal = ref({ open: false, source: null, draftItem: null, usedCount: 0 });
 
 const textDragOver = ref(false);
 const textTitle = ref('');
@@ -490,6 +545,7 @@ const allSources = computed(() => props.wb.state.value?.sources || []);
 const filteredSources = computed(() => {
   return sortNewest(allSources.value).filter(s => {
     if (sourceFilter.value === 'all') return true;
+    if (sourceFilter.value === 'unused') return usedCountOf(s.id) === 0;
     const isSub = s.sourceType === 'video_transcript';
     return sourceFilter.value === 'video_transcript' ? isSub : !isSub;
   });
@@ -587,6 +643,77 @@ async function deleteSource(source) {
     await props.wb.writeState(`/api/sources/${encodeURIComponent(source.id)}`, 'DELETE', {});
     props.wb.showToast(props.wb.l('已删除资料。', 'Source deleted.'));
   });
+}
+
+function buildUniqueDraftTitle(baseTitle) {
+  const clean = String(baseTitle || '新草稿').trim().slice(0, 110) || '新草稿';
+  const existingTitles = new Set((props.wb.state.value?.items || []).map(i => i.title));
+  if (!existingTitles.has(clean)) return clean;
+  for (let n = 2; n < 1000; n += 1) {
+    const candidate = `${clean} (${n})`;
+    if (!existingTitles.has(candidate)) return candidate;
+  }
+  return `${clean} (${Date.now().toString().slice(-4)})`;
+}
+
+function createDraftForSource(source) {
+  if (!source || props.wb.busy.value || props.wb.aiTask.active) return;
+  const existingIds = new Set((props.wb.state.value?.items || []).map(i => i.id));
+  const title = buildUniqueDraftTitle(source.title);
+  props.wb.runAction(sourceListError, async () => {
+    await props.wb.writeState('/api/plan', 'POST', {
+      items: [{
+        title,
+        angle: '围绕本资料核心要点直接起草',
+        reason: '从知识库直接起草',
+        sourceIds: [source.id],
+      }],
+    }, { editorRefresh: false });
+    const created = (props.wb.state.value?.items || []).find(i => !existingIds.has(i.id));
+    if (created) {
+      props.wb.studioDismissed.value = false;
+      props.wb.selectedId.value = created.id;
+      props.wb.studioTab.value = 'write';
+      props.wb.syncEditorFromCurrent(true);
+      await props.wb.navigate('studio', { focus: false });
+      props.wb.showToast(props.wb.l('已绑定资料并进入创作空间', 'Source bound — ready to draft'));
+    }
+  });
+}
+
+function directDraftFromSource(source) {
+  if (props.wb.busy.value || props.wb.aiTask.active) return;
+  const items = props.wb.state.value?.items || [];
+  const related = items.filter(i => (i.sourceIds || []).includes(source.id));
+  const sameTitleActive = items.find(i => !i.archived && i.status !== 'published' && i.title === String(source.title || '').trim());
+  const draftItem = related.find(i => !i.archived && i.status !== 'published') || sameTitleActive || null;
+  if (related.length > 0 || draftItem) {
+    reuseModal.value = {
+      open: true,
+      source,
+      draftItem,
+      usedCount: Math.max(related.length, draftItem ? 1 : 0),
+    };
+    return;
+  }
+  createDraftForSource(source);
+}
+
+async function openExistingDraftFromReuse() {
+  const target = reuseModal.value.draftItem;
+  reuseModal.value.open = false;
+  if (!target) return;
+  props.wb.studioDismissed.value = false;
+  props.wb.selectedId.value = target.id;
+  props.wb.studioTab.value = 'write';
+  props.wb.syncEditorFromCurrent(true);
+  await props.wb.navigate('studio', { focus: false });
+}
+
+function createNewDraftFromReuse() {
+  const targetSource = reuseModal.value.source;
+  reuseModal.value.open = false;
+  if (targetSource) createDraftForSource(targetSource);
 }
 
 function triggerDocPick() {

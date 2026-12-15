@@ -235,17 +235,30 @@
             <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
               <strong style="font-size:14px;line-height:1.45;color:var(--text-primary);">{{ topic.title }}</strong>
               <n-tag
+                v-if="isTopicDuplicate(topic)"
                 size="tiny"
-                :type="isTopicDuplicate(topic) ? 'error' : (topic.needsMaterials ? 'warning' : 'success')"
+                type="error"
                 :bordered="false"
                 style="flex-shrink:0;"
               >
-                {{ isTopicDuplicate(topic)
-                  ? wb.l('与旧作重合', 'Duplicate')
-                  : (topic.needsMaterials
-                    ? wb.l('需先补资料', 'Needs sources')
-                    : wb.l(`${topic.sourceIds.length} 份资料 · 可起草`, `${topic.sourceIds.length} source(s)`)) }}
+                {{ wb.l('与旧作重合', 'Duplicate') }}
               </n-tag>
+              <n-tag
+                v-else-if="topic.needsMaterials"
+                size="tiny"
+                type="warning"
+                :bordered="false"
+                style="flex-shrink:0;"
+              >
+                {{ wb.l('需先补资料', 'Needs sources') }}
+              </n-tag>
+              <EvidenceBadge
+                v-else
+                :wb="wb"
+                :grade="topic.evidenceGrade || 'strong'"
+                :source-count="topic.sourceIds?.length || 0"
+                style="flex-shrink:0;"
+              />
             </div>
             <p class="diag-topic-desc">{{ topic.angle }}</p>
             <p v-if="isTopicDuplicate(topic)" class="diag-topic-conflict">
@@ -331,6 +344,7 @@ import { ref, computed, watch } from 'vue';
 import { NTabs, NTab, NButton, NTag, NAlert } from 'naive-ui';
 import ModelSelector from '../components/ModelSelector.vue';
 import AiThinkingCard from '../components/AiThinkingCard.vue';
+import EvidenceBadge from '../components/EvidenceBadge.vue';
 import { formatDate } from '../composables/useWorkbench.js';
 
 const props = defineProps({

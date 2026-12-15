@@ -26,6 +26,15 @@
           />
         </div>
         <div class="ai-suggest-controls">
+          <label class="plan-unused-toggle" for="ai-plan-unused-only">
+            <n-switch
+              id="ai-plan-unused-only"
+              v-model:value="unusedOnly"
+              size="small"
+              :disabled="wb.busy.value || wb.aiTask.active"
+            />
+            <span>{{ wb.l('仅用未写过资料', 'Unused only') }}</span>
+          </label>
           <label class="sr-only" for="plan-count">{{ wb.l('生成数量', 'Count') }}</label>
           <n-select
             id="plan-count"
@@ -81,6 +90,20 @@
               :disabled="wb.busy.value"
             />
           </div>
+          <div>
+            <label for="manual-topic-sources" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">{{ wb.l('参考资料（选填）', 'Reference Sources (optional)') }}</label>
+            <n-select
+              id="manual-topic-sources"
+              v-model:value="manualSourceIds"
+              multiple
+              filterable
+              clearable
+              :max-tag-count="3"
+              :options="sourceSelectOptions"
+              :placeholder="wb.l('可顺手绑定知识库资料', 'Bind sources from Knowledge Base')"
+              :disabled="wb.busy.value"
+            />
+          </div>
           <p v-if="manualError" id="manual-topic-error" class="form-error" role="alert">{{ manualError }}</p>
           <div>
             <n-button id="manual-topic-submit" attr-type="submit" type="primary" size="small" :disabled="wb.busy.value">
@@ -128,6 +151,12 @@
             <div style="display:flex;align-items:center;gap:10px;font-size:15px;font-weight:600;flex-wrap:wrap;">
               <input :id="'cand-' + idx" v-model="cand.checked" type="checkbox" class="ios-checkbox" />
               <label :for="'cand-' + idx" style="cursor:pointer;">{{ cand.title }}</label>
+              <EvidenceBadge
+                v-if="cand.evidenceGrade"
+                :wb="wb"
+                :grade="cand.evidenceGrade"
+                :source-count="cand.sourceIds?.length || 0"
+              />
             </div>
             <div v-if="cand.overlapInfo?.duplicateRisk || cand.overlapInfo?.overlappingSources?.length" style="display:flex;flex-wrap:wrap;gap:6px;">
               <n-tag
@@ -199,6 +228,27 @@
           <n-button id="ai-plan-gap-add-source" type="primary" size="small" :disabled="wb.busy.value" @click="goAddSourceFromGap">
             + 去知识库补充资料
           </n-button>
+          <n-button
+            v-if="gap.gapType === 'all_sources_used'"
+            id="ai-plan-gap-allow-reuse"
+            secondary
+            size="small"
+            :disabled="wb.busy.value || wb.aiTask.active"
+            @click="allowReuseAndRetry"
+          >
+            关闭限制并复用旧资料
+          </n-button>
+          <n-button
+            v-if="gap.gapType === 'weak_evidence'"
+            id="ai-plan-gap-weak-proceed"
+            type="warning"
+            secondary
+            size="small"
+            :disabled="wb.busy.value || wb.aiTask.active"
+            @click="() => triggerAiPlan({ allowWeakEvidence: true })"
+          >
+            按弱依据继续规划
+          </n-button>
           <n-button v-if="gap.focus" id="ai-plan-gap-clear-focus" secondary size="small" :disabled="wb.busy.value" @click="clearFocusAndRetry">
             清空方向，按现有全库出题
           </n-button>
@@ -268,11 +318,12 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
-import { NTabs, NTab, NInput, NButton, NTag, NEmpty, NSelect } from 'naive-ui';
+import { ref, computed, watch } from 'vue';
+import { NTabs, NTab, NInput, NButton, NTag, NEmpty, NSelect, NSwitch } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
 import ModelSelector from '../components/ModelSelector.vue';
 import AiThinkingCard from '../components/AiThinkingCard.vue';
+import EvidenceBadge from '../components/EvidenceBadge.vue';
 import { STATUS_META } from '../theme.js';
 import { formatNumber, sortNewest } from '../composables/useWorkbench.js';
 
@@ -282,6 +333,10 @@ const props = defineProps({
 
 const focusInput = ref('');
 const planCount = ref(3);
+const unusedOnly = ref(typeof window !== 'undefined' && window.localStorage?.getItem('workbench_plan_unused_only') === '1');
+watch(unusedOnly, val => {
+  try { window.localStorage?.setItem('workbench_plan_unused_only', val ? '1' : '0'); } catch {}
+});
 const planCountOptions = computed(() => [1, 2, 3, 4, 5].map(n => ({
   label: props.wb.l(`${n} 条`, `${n} topics`),
   value: n,
@@ -291,7 +346,16 @@ const planError = ref('');
 const manualOpen = ref(false);
 const manualTitle = ref('');
 const manualAngle = ref('');
+const manualSourceIds = ref([]);
 const manualError = ref('');
+
+const sourceSelectOptions = computed(() => {
+  const all = props.wb.state.value?.sources || [];
+  return all.map(s => ({
+    label: s.kind === 'builtin' ? `${s.title}（内置）` : s.title,
+    value: s.id,
+  }));
+});
 
 const candidates = ref([]);
 const planSummary = ref('');
@@ -348,14 +412,18 @@ const gapBadgeText = computed(() => {
   const g = gap.value;
   if (!g) return '';
   if (g.gapType === 'empty_library') return '知识库暂无资料';
+  if (g.gapType === 'all_sources_used') return `全部 ${formatNumber(g.searchedCount || 0)} 份资料均已使用 · 未消耗模型额度`;
   if (g.gapType === 'no_local_match') return `已查 ${formatNumber(g.searchedCount || 0)} 份资料 · 0 份命中 · 未消耗模型额度`;
+  if (g.gapType === 'weak_evidence') return `弱依据 · 已查 ${formatNumber(g.searchedCount || 0)} 份资料 · 未消耗模型额度`;
   return `已查 ${formatNumber(g.searchedCount || 0)} 份资料 · 匹配 ${formatNumber(g.matchedCount || 0)} 份（依据不足）`;
 });
 
 const gapTitleText = computed(() => {
   const g = gap.value;
   if (!g) return '';
+  if (g.gapType === 'all_sources_used') return '当前没有未写过的新资料';
   if (!g.focus) return '当前知识库资料尚不足以规划新选题';
+  if (g.gapType === 'weak_evidence') return `与「${g.focus}」相关的资料依据偏弱`;
   return g.gapType === 'no_local_match'
     ? `当前知识库暂未收录与「${g.focus}」直接相关的内容`
     : `现有资料中与「${g.focus}」相关的依据不足以出题`;
@@ -404,10 +472,11 @@ function submitManualTopic() {
   props.wb.runAction(manualError, async () => {
     if (!title) throw new Error('请填写选题标题。');
     await props.wb.writeState('/api/plan', 'POST', {
-      items: [{ title, angle, reason: '创作者手动添加的选题', sourceIds: [] }],
+      items: [{ title, angle, reason: '创作者手动添加的选题', sourceIds: manualSourceIds.value.slice(0, 10) }],
     }, { editorRefresh: true });
     manualTitle.value = '';
     manualAngle.value = '';
+    manualSourceIds.value = [];
     manualOpen.value = false;
     const created = (props.wb.state.value?.items || []).filter(i => !existing.has(i.id));
     if (created.length) {
@@ -420,7 +489,7 @@ function submitManualTopic() {
   });
 }
 
-function triggerAiPlan() {
+function triggerAiPlan({ allowWeakEvidence = false } = {}) {
   const count = Number(planCount.value) || 3;
   const focus = focusInput.value.trim();
   props.wb.runAiTask({
@@ -431,7 +500,15 @@ function triggerAiPlan() {
     task: async () => {
       gap.value = null;
       try {
-        const res = await props.wb.request('/api/plan/ai-suggest', { method: 'POST', body: { count, focus } });
+        const res = await props.wb.request('/api/plan/ai-suggest', {
+          method: 'POST',
+          body: {
+            count,
+            focus,
+            ...(allowWeakEvidence ? { allowWeakEvidence: true } : {}),
+            ...(unusedOnly.value ? { unusedOnly: true } : {}),
+          },
+        });
         planSummary.value = res.reason || '智能体推荐选题';
         overlapReport.value = res.overlapReport || null;
         overlapExpanded.value = false;
@@ -445,7 +522,7 @@ function triggerAiPlan() {
           props.wb.showToast(`已生成 ${candidates.value.length} 个建议选题`);
         }
       } catch (error) {
-        if (error?.code === 'needs_materials' && error.data?.gap) {
+        if ((error?.code === 'needs_materials' || error?.code === 'weak_evidence') && error.data?.gap) {
           candidates.value = [];
           overlapReport.value = null;
           gap.value = error.data.gap;
@@ -502,6 +579,13 @@ function clearFocusAndRetry() {
   triggerAiPlan();
 }
 
+function allowReuseAndRetry() {
+  if (props.wb.busy.value) return;
+  unusedOnly.value = false;
+  gap.value = null;
+  triggerAiPlan();
+}
+
 function onRowClick(event, id) {
   if (event.target.closest('button')) return;
   props.wb.openItem(id);
@@ -541,6 +625,18 @@ async function deleteTopic(item) {
   gap: 8px;
   flex-wrap: nowrap;
   flex-shrink: 0;
+}
+
+.plan-unused-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  padding-right: 4px;
 }
 
 @media (max-width: 720px) {

@@ -1135,3 +1135,76 @@ test('本地 PDF 解析护栏：页码解析、扫描件/数学公式/乱码自�
   const removedRoute = await write(server, 'POST', '/api/sources/ocr-image', { imageDataUrl: 'data:image/png;base64,AA==' });
   assert.equal(removedRoute.status, 404);
 });
+
+test('HTTP：PATCH /api/items/:id/sources 换料与 ai-draft 弱依据 422 拦截及 allowWeakEvidence 确认生成', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'solo-weak-evidence-http-'));
+  const dataFile = join(dir, 'workspace.json');
+  let chatCalls = 0;
+  const aiClient = {
+    status: () => ({
+      configured: true, provider: 'DeepSeek', model: 'deepseek-flash', lastVerifiedAt: '2026-12-02T00:00:00.000Z',
+      budget: { limitCny: 6, reservedCny: 0, remainingCny: 6, attempts: chatCalls },
+      availability: { code: 'ready', canGenerateDraft: true, message: 'ready', checkedAt: '2026-12-02T00:00:00.000Z', priceCheckedUntil: '2026-12-16T00:00:00.000Z', remoteChecked: false },
+    }),
+    chat: async () => {
+      chatCalls += 1;
+      return {
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            status: 'draft',
+            reason: '',
+            missing: [],
+            title: '声译通界面上手与待核实清单',
+            body: '本稿基于弱相关界面笔记与通用整理思路起草，涉及具体免费额度和方言识别准确率的部分请作者实测后再补充。先介绍深灰界面和音频波形图布局，再给出导入音频后的整理步骤建议。'.repeat(2),
+            usedSourceIds: [],
+            cautions: ['具体额度与识别率需作者人工实测补充。'],
+          }),
+        },
+        usage: { promptTokens: 120, completionTokens: 110, totalTokens: 230 },
+        model: 'deepseek-flash', provider: 'DeepSeek', requestId: 'weak-draft-1',
+      };
+    },
+  };
+  const server = createApp({ dataFile, aiClient });
+  t.after(async () => { await closeServer(server); await rm(dir, { recursive: true, force: true }); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  // 1) 添加一份仅讲界面布局的资料与一个追问免费额度/识别率的选题
+  const srcRes = await write(server, 'POST', '/api/sources', {
+    title: '声译通桌面端界面布局笔记',
+    content: '声译通是一款录音整理软件，主界面采用深灰配色，左侧显示文件夹树，右侧显示音频波形图。',
+  });
+  assert.equal(srcRes.status, 200);
+  const srcId = srcRes.json.sources.find(s => s.title === '声译通桌面端界面布局笔记').id;
+
+  const planRes = await write(server, 'POST', '/api/plan', {
+    items: [{ title: '声译通 Pro 2026 版免费额度与粤语识别准确率实测', angle: '对比免费转写分钟数与粤语识别准确率', reason: '测试弱依据关卡', sourceIds: [] }],
+  });
+  assert.equal(planRes.status, 200);
+  const itemId = planRes.json.items[0].id;
+
+  // 2) 通过专用接口 PATCH /api/items/:id/sources 绑定这份资料
+  const bindRes = await write(server, 'PATCH', `/api/items/${itemId}/sources`, { sourceIds: [srcId] });
+  assert.equal(bindRes.status, 200);
+  assert.deepEqual(bindRes.json.items.find(i => i.id === itemId).sourceIds, [srcId]);
+
+  // 3) 非法 allowWeakEvidence 类型返回 400
+  const badParam = await write(server, 'POST', `/api/items/${itemId}/ai-draft`, { allowWeakEvidence: 'yes' });
+  assert.equal(badParam.status, 400);
+
+  // 4) 默认请求触发 weak_evidence 422 拦截且 0 模型调用
+  const weakStop = await write(server, 'POST', `/api/items/${itemId}/ai-draft`, {});
+  assert.equal(weakStop.status, 422);
+  assert.equal(weakStop.json.code, 'weak_evidence');
+  assert.equal(weakStop.json.details?.canProceedWithWeakEvidence, true);
+  assert.equal(chatCalls, 0);
+
+  // 5) 携带 allowWeakEvidence: true 确认生成，返回 200 且落盘 groundedness = weak
+  const okDraft = await write(server, 'POST', `/api/items/${itemId}/ai-draft`, { allowWeakEvidence: true });
+  assert.equal(okDraft.status, 200);
+  assert.equal(chatCalls, 1);
+  const savedItem = okDraft.json.items.find(i => i.id === itemId);
+  assert.equal(savedItem.ai?.groundedness, 'weak');
+  assert.equal(savedItem.ai?.evidence?.grade, 'weak');
+});

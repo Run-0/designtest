@@ -91,6 +91,32 @@
               :disabled="wb.busy.value"
             />
 
+            <div v-if="!isPublished" id="studio-bound-sources-bar" class="studio-bound-sources-bar">
+              <span class="studio-bound-label">{{ wb.l('参考资料', 'Sources') }}</span>
+              <n-select
+                ref="boundSourcesSelectRef"
+                id="studio-sources-select"
+                class="studio-sources-select"
+                size="small"
+                multiple
+                filterable
+                clearable
+                :max-tag-count="3"
+                :value="boundSourceIds"
+                :options="sourceSelectOptions"
+                :placeholder="wb.l('选择或更换参考资料', 'Bind reference sources')"
+                :disabled="wb.busy.value || isStreamingDraft || updatingSources"
+                @update:value="updateBoundSources"
+              />
+              <EvidenceBadge
+                v-if="draftEvidenceGrade"
+                :wb="wb"
+                :grade="draftEvidenceGrade"
+                :groundedness="draftGroundedness"
+                size="small"
+              />
+            </div>
+
             <label class="sr-only" for="editor-body">{{ wb.l('正文草稿', 'Draft body') }}</label>
             <textarea
               id="editor-body"
@@ -98,7 +124,6 @@
               v-model="wb.editorBody.value"
               name="body"
               class="editor-body-textarea"
-              required
               rows="16"
               maxlength="20000"
               :placeholder="item?.externalRecord ? wb.l('该记录由外部数据表导入。', 'Imported from platform metrics file.') : wb.l('在此编写正文，或点击下方「AI 资料起草」…', 'Write your draft here, or click AI Draft below…')"
@@ -125,7 +150,7 @@
                     size="small"
                     :loading="isAiDrafting"
                     :disabled="wb.busy.value || wb.aiTask.active || !aiCanClick"
-                    @click="runAiDraft"
+                    @click="() => runAiDraft()"
                   >
                     {{ isAiDrafting ? wb.l(`起草中 (${wb.formatElapsed(wb.aiTask.elapsedSec)})`, `Drafting (${wb.formatElapsed(wb.aiTask.elapsedSec)})`) : wb.l('AI 资料起草', 'AI Draft') }}
                   </n-button>
@@ -275,9 +300,19 @@
 
           <section v-if="hasCitationAside && !asideCollapsed" id="editor-ai" class="ios-inset-panel" :aria-label="wb.l('引用依据摘录', 'Citations')">
             <div class="citation-aside-head">
-              <h3 class="citation-aside-title">
-                {{ citations.length ? wb.l(`引用依据摘录 (${citations.length})`, `Citations (${citations.length})`) : wb.l('知识切片参考', 'Matched Knowledge') }}
-              </h3>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+                <h3 class="citation-aside-title">
+                  {{ citations.length ? wb.l(`引用依据摘录 (${citations.length})`, `Citations (${citations.length})`) : wb.l('知识切片参考', 'Matched Knowledge') }}
+                </h3>
+                <EvidenceBadge
+                  v-if="draftEvidenceGrade"
+                  :wb="wb"
+                  :grade="draftEvidenceGrade"
+                  :groundedness="draftGroundedness"
+                  source-type="knowledge"
+                  show-source-type
+                />
+              </div>
               <n-button
                 id="collapse-citations-btn"
                 quaternary
@@ -301,7 +336,10 @@
               <summary class="citation-chunks-summary">{{ wb.l(`命中的知识切片（${retrievedChunks.length} 个）`, `Matched chunks (${retrievedChunks.length})`) }}</summary>
               <div class="citation-list" style="margin-top:8px;">
                 <div v-for="(chunk, idx) in retrievedChunks" :key="idx" class="citation-card">
-                  <strong class="citation-card-title" style="font-size:12.5px;color:var(--text-secondary);">{{ chunk.sourceTitle }}</strong>
+                  <div class="citation-card-head">
+                    <n-tag size="tiny" round :bordered="false">{{ chunk.evidenceId || `E${idx + 1}` }}</n-tag>
+                    <strong class="citation-card-title" style="font-size:12.5px;color:var(--text-secondary);">{{ chunk.sourceTitle }}</strong>
+                  </div>
                   <p class="citation-quote">{{ chunk.text }}</p>
                 </div>
               </div>
@@ -477,15 +515,64 @@
         </div>
       </div>
     </n-modal>
+
+    <n-modal
+      v-model:show="weakEvidenceModal.open"
+      :mask-closable="true"
+      :close-on-esc="true"
+      transform-origin="center"
+    >
+      <div id="weak-evidence-modal" class="weak-modal-card" role="dialog" aria-modal="true" aria-labelledby="weak-evidence-modal-title">
+        <div class="versions-modal-header">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2 id="weak-evidence-modal-title" style="font-size:16px;font-weight:650;">{{ wb.l('资料依据偏弱', 'Weak Evidence') }}</h2>
+            <EvidenceBadge :wb="wb" grade="weak" source-type="knowledge" show-source-type />
+          </div>
+          <n-button quaternary size="small" @click="weakEvidenceModal.open = false">{{ wb.l('关闭', 'Close') }}</n-button>
+        </div>
+
+        <p id="weak-evidence-reason" style="font-size:14px;line-height:1.65;color:var(--text-primary);margin:0;">
+          {{ weakEvidenceModal.details?.evidence?.reason || weakEvidenceModal.message }}
+        </p>
+
+        <div v-if="weakEvidenceModal.details?.missingTerms?.length" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="muted-label" style="font-size:12.5px;">{{ wb.l('缺少关键词：', 'Missing:') }}</span>
+          <n-tag v-for="term in weakEvidenceModal.details.missingTerms" :key="term" size="tiny" round type="warning" :bordered="false">{{ term }}</n-tag>
+        </div>
+
+        <div v-if="weakEvidenceModal.details?.evidence?.items?.length" class="weak-evidence-snippets">
+          <div v-for="ev in weakEvidenceModal.details.evidence.items.slice(0, 3)" :key="ev.id" class="citation-card">
+            <div class="citation-card-head">
+              <n-tag size="tiny" round :bordered="false">{{ ev.id }}</n-tag>
+              <strong class="citation-card-title">{{ ev.sourceTitle }}</strong>
+            </div>
+            <p class="citation-quote">{{ ev.snippet }}</p>
+          </div>
+        </div>
+
+        <div class="weak-modal-actions">
+          <n-button id="weak-go-sources-btn" secondary size="small" @click="goSourcesFromWeakModal">
+            {{ wb.l('去知识库补料', 'Add Sources') }}
+          </n-button>
+          <n-button id="weak-rebind-btn" secondary size="small" @click="focusBoundSourcesFromWeakModal">
+            {{ wb.l('换绑定资料', 'Change Sources') }}
+          </n-button>
+          <n-button id="weak-proceed-btn" type="warning" size="small" :disabled="wb.busy.value || wb.aiTask.active" @click="confirmWeakEvidenceDraft">
+            {{ wb.l('仍然生成（标弱依据）', 'Generate Anyway (Weak)') }}
+          </n-button>
+        </div>
+      </div>
+    </n-modal>
   </section>
 </template>
 
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue';
-import { NButton, NTag, NEmpty, NModal, NDropdown } from 'naive-ui';
+import { NButton, NTag, NEmpty, NModal, NDropdown, NSelect } from 'naive-ui';
 import AppIcon from '../components/AppIcon.vue';
 import ModelSelector from '../components/ModelSelector.vue';
 import AiThinkingCard from '../components/AiThinkingCard.vue';
+import EvidenceBadge from '../components/EvidenceBadge.vue';
 import { formatDate, safeUrl } from '../composables/useWorkbench.js';
 
 const props = defineProps({
@@ -494,6 +581,9 @@ const props = defineProps({
 
 const editorBodyRef = ref(null);
 const refineInputRef = ref(null);
+const boundSourcesSelectRef = ref(null);
+const updatingSources = ref(false);
+const weakEvidenceModal = ref({ open: false, message: '', details: null });
 const editorError = ref('');
 const approveError = ref('');
 const aiVerifyChecked = ref(props.wb.prefs.defaultAiVerify);
@@ -609,6 +699,22 @@ const approveHint = computed(() => {
 const citations = computed(() => Array.isArray(item.value?.ai?.citations) ? item.value.ai.citations : []);
 const retrievedChunks = computed(() => Array.isArray(item.value?.ai?.retrievedChunks) ? item.value.ai.retrievedChunks : []);
 const hasCitationAside = computed(() => Boolean(item.value?.ai) && (citations.value.length > 0 || retrievedChunks.value.length > 0));
+const draftGroundedness = computed(() => item.value?.ai?.groundedness || '');
+const draftEvidenceGrade = computed(() => {
+  if (item.value?.ai?.evidence?.grade) return item.value.ai.evidence.grade;
+  if (item.value?.ai?.groundedness === 'weak') return 'weak';
+  if (item.value?.ai?.groundedness === 'ungrounded') return 'none';
+  if (item.value?.ai?.groundedness === 'grounded') return 'strong';
+  return '';
+});
+const boundSourceIds = computed(() => Array.isArray(item.value?.sourceIds) ? item.value.sourceIds : []);
+const sourceSelectOptions = computed(() => {
+  const all = props.wb.state.value?.sources || [];
+  return all.map(s => ({
+    label: s.kind === 'builtin' ? `${s.title}（内置）` : s.title,
+    value: s.id,
+  }));
+});
 
 const linkedSources = computed(() => {
   const sids = Array.isArray(item.value?.sourceIds) ? item.value.sourceIds : [];
@@ -628,7 +734,51 @@ watch(() => item.value?.id, () => {
   lastRefineVersionId.value = '';
   selectedRange.value = null;
   reviewDetailsOpen.value = false;
+  weakEvidenceModal.value = { open: false, message: '', details: null };
 });
+
+async function updateBoundSources(nextIds) {
+  const cur = item.value;
+  if (!cur || cur.status === 'published' || updatingSources.value) return;
+  const cleanIds = Array.isArray(nextIds) ? nextIds.slice(0, 10) : [];
+  updatingSources.value = true;
+  editorError.value = '';
+  try {
+    await props.wb.writeState(
+      `/api/items/${encodeURIComponent(cur.id)}/sources`,
+      'PATCH',
+      { sourceIds: cleanIds, expectedRevision: cur.revision },
+      { editorRefresh: false },
+    );
+    props.wb.showToast(cleanIds.length
+      ? props.wb.l(`已更新参考资料（${cleanIds.length} 份）`, `Updated ${cleanIds.length} bound source(s)`)
+      : props.wb.l('已清空绑定资料', 'Cleared bound sources'));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '更新参考资料失败。';
+    editorError.value = message;
+    props.wb.showToast(message, true);
+  } finally {
+    updatingSources.value = false;
+  }
+}
+
+function goSourcesFromWeakModal() {
+  weakEvidenceModal.value.open = false;
+  props.wb.sourcePrefillTitle.value = item.value?.title || '';
+  props.wb.navigate('sources', { focus: false });
+}
+
+function focusBoundSourcesFromWeakModal() {
+  weakEvidenceModal.value.open = false;
+  nextTick(() => {
+    boundSourcesSelectRef.value?.focus?.();
+  });
+}
+
+function confirmWeakEvidenceDraft() {
+  weakEvidenceModal.value.open = false;
+  void runAiDraft({ allowWeakEvidence: true, skipConfirm: true });
+}
 
 watch(() => props.wb.editorBody.value, () => {
   if (!isStreamingDraft.value && selectedRange.value) {
@@ -707,7 +857,7 @@ function saveManualDraft() {
   });
 }
 
-async function runAiDraft() {
+async function runAiDraft({ allowWeakEvidence = false, skipConfirm = false } = {}) {
   const cur = item.value;
   if (!cur || props.wb.busy.value || props.wb.aiTask.active || cur.status === 'published') return;
   editorError.value = '';
@@ -716,19 +866,21 @@ async function runAiDraft() {
     if (!latest || !props.wb.connectionView.value?.canGenerateDraft) {
       throw new Error(`${props.wb.connectionView.value?.reason || 'AI 暂不可用'} 未发送请求。`);
     }
-    const hasBound = Array.isArray(cur.sourceIds) && cur.sourceIds.length > 0;
-    const data = props.wb.connectionData.value;
-    const modelDesc = data?.providerName && data?.model ? `（${data.providerName} · ${data.model}）` : '';
-    const notes = [`将向模型${modelDesc}发送定位与${hasBound ? '已绑定资料' : '相关资料'}生成初稿（受单次请求长度与安全护栏保护）。`];
-    if (props.wb.editorDirty.value) notes.push('当前有未保存修改，起草成功后将覆盖标题与正文。');
-    else if (cur.body) notes.push('起草成功后将替换现有正文并清除检查记录。');
-    const confirmed = await props.wb.confirmAction({
-      title: '确认发起 AI 起草',
-      content: notes.join(' '),
-      positiveText: '开始起草',
-      type: props.wb.editorDirty.value || cur.body ? 'warning' : 'primary',
-    });
-    if (!confirmed) return;
+    if (!skipConfirm) {
+      const hasBound = Array.isArray(cur.sourceIds) && cur.sourceIds.length > 0;
+      const data = props.wb.connectionData.value;
+      const modelDesc = data?.providerName && data?.model ? `（${data.providerName} · ${data.model}）` : '';
+      const notes = [`将向模型${modelDesc}发送定位与${hasBound ? '已绑定资料' : '相关资料'}生成初稿（受单次请求长度与安全护栏保护）。`];
+      if (props.wb.editorDirty.value) notes.push('当前有未保存修改，起草成功后将覆盖标题与正文。');
+      else if (cur.body) notes.push('起草成功后将替换现有正文并清除检查记录。');
+      const confirmed = await props.wb.confirmAction({
+        title: '确认发起 AI 起草',
+        content: notes.join(' '),
+        positiveText: '开始起草',
+        type: props.wb.editorDirty.value || cur.body ? 'warning' : 'primary',
+      });
+      if (!confirmed) return;
+    }
     if (!props.wb.connectionView.value?.canGenerateDraft) throw new Error('状态已过期，请刷新后重试。');
     await props.wb.runAiTask({
       page: 'studio',
@@ -743,7 +895,7 @@ async function runAiDraft() {
         streamStatusText.value = '正在准备资料并开始起草…';
         try {
           const nextState = await props.wb.requestSse(`/api/items/${encodeURIComponent(cur.id)}/ai-draft`, {
-            body: {},
+            body: allowWeakEvidence ? { allowWeakEvidence: true } : {},
             onStatus: msg => { streamStatusText.value = msg; },
             onDelta: delta => {
               streamStatusText.value = '正在流式生成正文…';
@@ -756,10 +908,18 @@ async function runAiDraft() {
           });
           props.wb.applyServerState(nextState, { editorRefresh: true });
           refineSummary.value = '';
-          props.wb.showToast('AI 草稿已生成并保存');
+          props.wb.showToast(allowWeakEvidence ? '已按弱依据生成草稿，发布前请人工核实' : 'AI 草稿已生成并保存');
         } catch (err) {
           props.wb.editorTitle.value = prevTitle;
           props.wb.editorBody.value = prevBody;
+          if (err?.code === 'weak_evidence' && err?.data?.details?.canProceedWithWeakEvidence) {
+            weakEvidenceModal.value = {
+              open: true,
+              message: err.message,
+              details: err.data.details,
+            };
+            return;
+          }
           throw err;
         } finally {
           isStreamingDraft.value = false;
@@ -1414,5 +1574,55 @@ function submitApprove() {
   margin: 0;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.studio-bound-sources-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.studio-bound-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.studio-sources-select {
+  flex: 1;
+  min-width: 200px;
+}
+
+.weak-modal-card {
+  width: min(560px, 92vw);
+  background: var(--bg-elevated, var(--bg-surface));
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.18);
+}
+
+.weak-evidence-snippets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.weak-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
 }
 </style>
